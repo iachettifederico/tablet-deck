@@ -64,8 +64,10 @@ export function validateConfig(value) {
     if (!plain(button) || !id(button.id) || buttonIds.has(button.id) || !text(button.label, 60) || !text(button.icon, 12) || !/^#[a-fA-F0-9]{6}$/.test(button.color) || !actionIds.has(button.actionId)) invalid();
     if (['onLabel', 'offLabel'].some(key => Object.hasOwn(button, key) && !text(button[key], 60))) invalid();
     if (!Number.isInteger(button.x) || !Number.isInteger(button.y) || button.x < 0 || button.y < 0 || button.x >= layout.columns || button.y >= layout.rows) invalid();
-    if (Object.hasOwn(button, 'iconSvg')) {
-      try { validateSvgDataUrl(button.iconSvg); } catch { invalid(); }
+    for (const field of ['iconSvg', 'offIconSvg']) {
+      if (Object.hasOwn(button, field)) {
+        try { validateSvgDataUrl(button[field]); } catch { invalid(); }
+      }
     }
     const cell = `${button.x},${button.y}`;
     if (cells.has(cell)) invalid();
@@ -75,7 +77,7 @@ export function validateConfig(value) {
   return {
     schemaVersion: 1, revision: value.revision,
     layout: { type: 'grid', columns: layout.columns, rows: layout.rows },
-    buttons: buttons.map(({ id, label, icon, iconSvg, color, x, y, actionId, onLabel, offLabel }) => ({ id, label, icon, color, x, y, actionId, ...(iconSvg === undefined ? {} : { iconSvg }), ...(onLabel === undefined ? {} : { onLabel }), ...(offLabel === undefined ? {} : { offLabel }) })),
+    buttons: buttons.map(({ id, label, icon, iconSvg, offIconSvg, color, x, y, actionId, onLabel, offLabel }) => ({ id, label, icon, color, x, y, actionId, ...(iconSvg === undefined ? {} : { iconSvg }), ...(offIconSvg === undefined ? {} : { offIconSvg }), ...(onLabel === undefined ? {} : { onLabel }), ...(offLabel === undefined ? {} : { offLabel }) })),
     actions: actions.map(action => {
       if (action.type === 'keys') return { id: action.id, type: 'keys', keys: normalizeShortcut(action.keys) };
       if (action.type === 'toggle') return action.target ? { id: action.id, type: 'toggle', target: action.target } : { id: action.id, type: 'toggle', stateCommand: normalizeCommand(action.stateCommand), commands: action.commands.map(normalizeCommand) };

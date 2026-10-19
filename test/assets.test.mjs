@@ -20,6 +20,7 @@ test('tablet and desktop ship custom icons, local assets and no external resourc
       assert.match(content, /icon\.svg/);
       assert.equal(/id="(?:button-icon|svg-upload|remove-svg)"/.test(content), false, 'manual SVG/emoji controls removed');
       assert.ok(content.includes('id="icon-library"'));
+      for (const id of ['icon-state-on','icon-state-off','off-icon-preview','same-toggle-icon']) assert.ok(content.includes(`id="${id}"`),id);
       assert.match(content, /<option value="toggle">Toggle<\/option>/);
       for (const id of ['toggle-state-executable','toggle-state-args','toggle-first-executable','toggle-first-args','toggle-off-executable','toggle-off-args','toggle-on-label','toggle-off-label']) assert.ok(content.includes(`id="${id}"`),id);
       assert.doesNotMatch(content, /id="toggle-target"/);

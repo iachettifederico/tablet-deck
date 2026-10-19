@@ -8,6 +8,11 @@ export function toggleView(state, { online = true, busy = false, onLabel = 'On',
   };
 }
 
+// The original icon is the On/default icon, including when state is unknown.
+export function toggleIcon(button, view) {
+  return view.known && view.on === false ? button.offIconSvg || button.iconSvg : button.iconSvg;
+}
+
 // Optional editable example, not a special target in the generic control model.
 export const MICROPHONE_EXAMPLE = {
   stateCommand: { executable: 'sh', args: ['-c', `volume=$(LC_ALL=C wpctl get-volume @DEFAULT_AUDIO_SOURCE@) || exit 2

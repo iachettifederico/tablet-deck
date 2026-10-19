@@ -1,7 +1,7 @@
 import { gridCells, moveButton, resizeGrid, upsertButton, removeButton } from './model.mjs';
 import { MODIFIERS, normalizeShortcut, toggleModifier } from './shortcuts.mjs';
 import { validateSvgDataUrl, catalogPage, validateIconCatalog } from './icons.mjs';
-import { toggleView, MICROPHONE_EXAMPLE } from './toggles.mjs';
+import { toggleView, toggleIcon, MICROPHONE_EXAMPLE } from './toggles.mjs';
 
 const $ = id => document.getElementById(id);
 const editor = location.pathname === '/editor';
@@ -13,7 +13,7 @@ if (deckOnly) document.title = 'Deck · Tablet Deck';
 const storageKey = `tablet-deck-${editor ? 'editor' : 'device'}`;
 let token = ''; let config; let selection; let dirty = false; let online = false; let pending = false;
 let refreshing = false; let draggedId; let noticeTimer; let pairingBusy = false;
-let iconSvgDraft;
+let iconSvgDraft; let offIconSvgDraft; let iconTarget = 'on';
 let toggleStates = {}; let toggleWriting = false; let stateEpoch = 0; let legacyToggleDraft;
 let iconCatalog = []; let iconCatalogStatus = 'idle'; let iconPage = 0;
 const iconLookup = new Map();
@@ -89,7 +89,7 @@ function selectCell(x, y, button) {
   $('cell-label').textContent = `Cell ${x + 1}, ${y + 1}`;
   $('button-label').value = button?.label || '';
   $('button-color').value = button?.color || '#59e1c5';
-  iconSvgDraft = button?.iconSvg;
+  iconSvgDraft = button?.iconSvg; offIconSvgDraft = button?.offIconSvg; iconTarget = 'on';
   updateIconPreview();
   $('button-column').value = x + 1; $('button-row').value = y + 1;
   $('action-type').value = action?.type || 'keys';
@@ -115,17 +115,34 @@ function drawIcon(target, emoji, svg) {
   image.src = svg; target.replaceChildren(image);
 }
 function updateIconPreview() {
-  const preview = $('icon-preview');
-  if (iconSvgDraft || selection?.icon) drawIcon(preview, selection?.icon || '✦', iconSvgDraft);
-  else preview.replaceChildren();
-  preview.setAttribute('aria-label', iconSvgDraft || selection?.icon ? 'Current icon preview' : 'Choose a Font Awesome icon');
-  preview.style.setProperty('--accent', $('button-color').value);
+  const toggle = $('action-type').value === 'toggle';
+  if (!toggle) iconTarget = 'on';
+  for (const [id, svg] of [['icon-preview', iconSvgDraft], ['off-icon-preview', offIconSvgDraft || iconSvgDraft]]) {
+    const preview = $(id);
+    if (svg || selection?.icon) drawIcon(preview, selection?.icon || '✦', svg);
+    else preview.replaceChildren();
+    preview.style.setProperty('--accent', $('button-color').value);
+  }
+  $('icon-preview').setAttribute('aria-label', iconSvgDraft || selection?.icon ? 'Current icon preview' : 'Choose a Font Awesome icon');
+  $('off-icon-preview').setAttribute('aria-label', offIconSvgDraft ? 'Off icon preview' : 'Off icon uses the On icon');
+  $('icon-field-label').textContent = toggle ? 'State icons' : 'Icon';
+  $('icon-on-caption').hidden = !toggle; $('off-icon-editor').hidden = !toggle; $('same-toggle-icon').hidden = !toggle;
+  $('same-toggle-icon').disabled = !offIconSvgDraft;
+  $('icon-state-on').setAttribute('aria-label', toggle ? 'Choose On icon' : 'Choose icon');
+  if (toggle) $('icon-state-on').setAttribute('aria-pressed', String(iconTarget === 'on'));
+  else $('icon-state-on').removeAttribute('aria-pressed');
+  $('icon-state-off').setAttribute('aria-pressed', String(iconTarget === 'off'));
+  $('icon-target-help').textContent = toggle ? `Choosing the ${iconTarget === 'on' ? 'On' : 'Off'} icon. Apply changes, then Save deck.` : 'Choose an icon.';
   syncIconChoice();
 }
+for (const state of ['on', 'off']) $('icon-state-' + state).addEventListener('click', () => {
+  iconTarget = state; updateIconPreview(); $('icon-library').open = true;
+});
+$('same-toggle-icon').addEventListener('click', () => { offIconSvgDraft = undefined; updateIconPreview(); });
 function syncIconChoice() {
   document.querySelectorAll('[data-icon-id]').forEach(button => {
     const icon = iconLookup.get(button.dataset.iconId);
-    button.setAttribute('aria-pressed', String(icon?.data === iconSvgDraft));
+    button.setAttribute('aria-pressed', String(icon?.data === (iconTarget === 'off' ? offIconSvgDraft || iconSvgDraft : iconSvgDraft)));
   });
 }
 function renderIconChoices() {
@@ -145,7 +162,8 @@ function renderIconChoices() {
     button.append(image, label, style);
     button.addEventListener('click', () => {
       if (!selection) return;
-      iconSvgDraft = icon.data;
+      if (iconTarget === 'off') offIconSvgDraft = icon.data;
+      else iconSvgDraft = icon.data;
       updateIconPreview(); notify(`${icon.label} icon selected. Apply changes, then Save deck.`);
     });
     $('icon-options').append(button);
@@ -195,7 +213,7 @@ function actionFields() {
   for (const part of ['state', 'first']) {
     $(`toggle-${part}-executable`).required = toggle; $(`toggle-${part}-args`).required = toggle;
   }
-  syncToggleMode(); updateShortcutPreview();
+  syncToggleMode(); updateShortcutPreview(); updateIconPreview();
 }
 function fillToggleCommands(action) {
   for (const [part, command] of [['state', action?.stateCommand], ['first', action?.commands?.[0]], ['off', action?.commands?.[1]]]) {
@@ -261,6 +279,9 @@ function updateButtonStates() {
     const state = toggleStates[button.id];
     const view = toggleView(state, { online, busy: toggleWriting, onLabel: button.onLabel, offLabel: button.offLabel });
     element.dataset.state = view.state;
+    const icon = element.querySelector('.deck-icon');
+    const svg = toggleIcon(button, view);
+    if (svg ? icon.querySelector('img')?.getAttribute('src') !== svg : icon.querySelector('img') || icon.textContent !== button.icon) drawIcon(icon, button.icon, svg);
     element.setAttribute('aria-busy', String(toggleWriting));
     const status = element.querySelector('.toggle-state');
     status.textContent = editor && dirty && !state ? 'Save to connect' : view.label;
@@ -489,6 +510,7 @@ $('button-form').addEventListener('submit', event => {
     const button = { ...selection, x, y, label: $('button-label').value.trim(), icon: selection.icon || '✦', color: $('button-color').value };
     if (!button.label) throw new Error('Label is required.');
     if (iconSvgDraft) button.iconSvg = iconSvgDraft; else delete button.iconSvg;
+    if (offIconSvgDraft) button.offIconSvg = offIconSvgDraft; else delete button.offIconSvg;
     const action = { id: button.actionId, type: $('action-type').value };
     if (action.type === 'keys') {
       action.keys = normalizeShortcut($('action-keys').value);

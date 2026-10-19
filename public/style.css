@@ -65,6 +65,11 @@ input[type='color'] { height: 42px; padding: 5px; }
 .svg-icon { display: block; width: 1em; height: 1em; object-fit: contain; }
 .icon-preview { display: grid; place-items: center; flex: 0 0 64px; width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 10px; font-size: 32px; background: repeating-conic-gradient(#293b3e 0% 25%, #19282b 0% 50%) 0 0 / 16px 16px; }
 .icon-preview:empty::after { content: 'Choose an icon'; font-size: 10px; color: var(--muted); text-align: center; padding: 5px; }
+.state-icon-options { display: flex; flex-wrap: wrap; gap: 10px; }
+.state-icon-choice { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 5px; background: transparent; }
+.state-icon-choice[aria-pressed='true'] { border-color: var(--mint); background: #59e1c514; }
+.state-icon-choice small { font-size: 11px; }
+.same-toggle-icon { font-size: 10px; margin-top: 8px; padding: 7px; }
 .icon-library { margin-top: 18px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .icon-library summary { font-size: 12px; }
 .icon-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; max-height: 236px; overflow-y: auto; padding: 3px; }
