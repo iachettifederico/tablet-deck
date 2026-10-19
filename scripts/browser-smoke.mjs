@@ -23,7 +23,7 @@ server.on('request', request => {
 await mkdir(join(scratch, 'profile'));
 const browser = spawn('firefox', ['--headless', '--no-remote', '--profile', join(scratch, 'profile'), '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] });
 let socket;
-const globalTimeout = setTimeout(() => { console.error('FAIL: browser smoke exceeded 90 seconds.'); browser.kill('SIGKILL'); process.exitCode = 1; }, 90000);
+const globalTimeout = setTimeout(() => { console.error('FAIL: browser smoke exceeded 120 seconds.'); browser.kill('SIGKILL'); process.exitCode = 1; }, 120000);
 try {
   const endpoint = await new Promise((resolve, reject) => {
     let output = '';
@@ -195,8 +195,8 @@ try {
     assert.equal(response.status,200); return response.json();
   };
   const legacyConfig = await readSaved();
-  const actionId = legacyConfig.buttons[0].actionId;
-  legacyConfig.buttons.push(
+  const actionId = legacyConfig.tabs[0].buttons[0].actionId;
+  legacyConfig.tabs[0].buttons.push(
     {id:'legacy-emoji',label:'Legacy emoji',icon:'♫',color:'#59e1c5',x:3,y:2,actionId},
     {id:'legacy-svg',label:'Legacy SVG',icon:'▶',iconSvg:legacyData,color:'#59e1c5',x:2,y:2,actionId}
   );
@@ -210,8 +210,8 @@ try {
   await evaluate(editor, "document.getElementById('button-label').value = 'Legacy renamed'; document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
   await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
   const afterLegacyEdit = await readSaved();
-  assert.deepEqual(afterLegacyEdit.buttons.find(b=>b.id==='legacy-emoji'), {...beforeLegacyEdit.buttons.find(b=>b.id==='legacy-emoji'),label:'Legacy renamed'});
-  assert.deepEqual(afterLegacyEdit.buttons.find(b=>b.id==='legacy-svg'), beforeLegacyEdit.buttons.find(b=>b.id==='legacy-svg'));
+  assert.deepEqual(afterLegacyEdit.tabs[0].buttons.find(b=>b.id==='legacy-emoji'), {...beforeLegacyEdit.tabs[0].buttons.find(b=>b.id==='legacy-emoji'),label:'Legacy renamed'});
+  assert.deepEqual(afterLegacyEdit.tabs[0].buttons.find(b=>b.id==='legacy-svg'), beforeLegacyEdit.tabs[0].buttons.find(b=>b.id==='legacy-svg'));
   assert.deepEqual(afterLegacyEdit.actions,beforeLegacyEdit.actions);
   await evaluate(editor, `document.querySelector('[data-button-id="legacy-svg"]').click()`);
   await wait(editor, `document.querySelector('#icon-preview img')?.naturalWidth > 0`);
@@ -281,9 +281,10 @@ try {
     assert.equal(await evaluate(tablet, `(() => {
       const visible = selector => Array.from(document.querySelectorAll(selector)).some(el => el.getClientRects().length > 0);
       const grid = document.getElementById('deck').getBoundingClientRect();
+      const tabs = document.getElementById('tab-list').getBoundingClientRect();
       const main = document.querySelector('main');
       return !visible('.topbar, footer, .section-heading, .toolbar, .deck-hint, #inspector')
-        && grid.top >= 0 && grid.top <= 16 && grid.bottom <= innerHeight && grid.right <= innerWidth
+        && tabs.top >= 0 && tabs.bottom <= grid.top && grid.bottom <= innerHeight && grid.right <= innerWidth
         && document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight
         && main.scrollHeight <= main.clientHeight;
     })()`), true, `deck only fits ${viewport.width}x${viewport.height} without scrolling`);
@@ -293,6 +294,14 @@ try {
   const pointerClick = async (context, selector) => {
     const center = JSON.parse(await evaluate(context, `JSON.stringify((() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x: Math.floor(r.x + r.width/2), y: Math.floor(r.y + r.height/2)}; })())`));
     await command('input.performActions', { context, actions: [{ type: 'pointer', id: 'fullscreen-pointer', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', ...center, duration: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+  };
+  const touchGesture = async (context, selector, deltaX, deltaY = 4) => {
+    const center = JSON.parse(await evaluate(context, `JSON.stringify((() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x: Math.floor(r.x + r.width/2), y: Math.floor(r.y + r.height/2)}; })())`));
+    await command('input.performActions', { context, actions: [{ type: 'pointer', id: 'tab-gesture', parameters: { pointerType: 'touch' }, actions: [{ type: 'pointerMove', ...center, duration: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerMove', x: center.x + deltaX, y: center.y + deltaY, duration: 180 }, { type: 'pointerUp', button: 0 }] }] });
+  };
+  const touchTap = async (context, selector) => {
+    const center = JSON.parse(await evaluate(context, `JSON.stringify((() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x: Math.floor(r.x + r.width/2), y: Math.floor(r.y + r.height/2)}; })())`));
+    await command('input.performActions', { context, actions: [{ type: 'pointer', id: 'tab-tap', parameters: { pointerType: 'touch' }, actions: [{ type: 'pointerMove', ...center, duration: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
   };
   await command('browsingContext.activate', { context: tablet });
   await pointerClick(tablet, '#deck-fullscreen');
@@ -363,12 +372,12 @@ try {
   await evaluate(editor, "document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
   await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
   const withToggle = await readSaved();
-  const mic = withToggle.buttons.find(button=>button.label==='Main mic');
+  const mic = withToggle.tabs[0].buttons.find(button=>button.label==='Main mic');
   assert.ok(mic);
   assert.deepEqual(withToggle.actions.find(action=>action.id===mic.actionId),{id:mic.actionId,type:'toggle',...MICROPHONE_EXAMPLE});
   assert.equal(mic.onLabel,'Live');assert.equal(mic.offLabel,'Quiet');
   assert.equal(mic.iconSvg,onMicIcon);assert.equal(mic.offIconSvg,offMicIcon);
-  assert.deepEqual(withToggle.buttons.filter(button=>button.id!==mic.id),beforeToggle.buttons);
+  assert.deepEqual(withToggle.tabs[0].buttons.filter(button=>button.id!==mic.id),beforeToggle.tabs[0].buttons);
   assert.deepEqual(withToggle.actions.filter(action=>action.id!==mic.actionId),beforeToggle.actions);
   await command('browsingContext.reload',{context:editor,wait:'complete'});
   await wait(editor, `document.querySelector('[data-button-id="${mic.id}"]') !== null`);
@@ -379,7 +388,7 @@ try {
   await wait(editor,`document.querySelector('#off-icon-preview img')?.src===${JSON.stringify(offMicIcon)}`);
   await evaluate(editor,"document.getElementById('same-toggle-icon').click()");
   assert.equal(await evaluate(editor,"document.querySelector('#off-icon-preview img').src"),onMicIcon,'reset falls back to On in the draft');
-  assert.equal((await readSaved()).buttons.find(button=>button.id===mic.id).offIconSvg,offMicIcon,'icon drafts do not change saved configuration');
+  assert.equal((await readSaved()).tabs[0].buttons.find(button=>button.id===mic.id).offIconSvg,offMicIcon,'icon drafts do not change saved configuration');
   await command('browsingContext.reload',{context:editor,wait:'complete'});
   await wait(editor,`document.querySelector('[data-button-id="${mic.id}"]')!==null`);
   await evaluate(editor,`document.querySelector('[data-button-id="${mic.id}"]').click()`);
@@ -438,7 +447,7 @@ try {
     const original = window.fetch;
     window.fetch = async (...args) => {
       const response = await original(...args);
-      if (args[0] === '/api/state') {
+      if (typeof args[0] === 'string' && args[0].startsWith('/api/state?tab=')) {
         window.fetch = original;
         await new Promise(resolve => { window.__releaseState = resolve; document.body.dataset.stateHeld = 'true'; });
         const json = response.json.bind(response);
@@ -459,7 +468,7 @@ try {
   const lightState=light.command('state'),lightAction=light.command('toggle');
   await evaluate(editor,`document.getElementById('toggle-state-executable').value=${JSON.stringify(lightState.executable)};document.getElementById('toggle-state-args').value=${JSON.stringify(JSON.stringify(lightState.args))};document.getElementById('toggle-first-executable').value=${JSON.stringify(lightAction.executable)};document.getElementById('toggle-first-args').value=${JSON.stringify(JSON.stringify(lightAction.args))};document.getElementById('button-form').requestSubmit();document.getElementById('save').click()`);
   await wait(editor,`document.getElementById('save-state').textContent==='All changes saved'`);
-  const lightButton=(await readSaved()).buttons.find(button=>button.label==='Desk light');
+  const lightButton=(await readSaved()).tabs[0].buttons.find(button=>button.label==='Desk light');
   assert.equal((await readSaved()).actions.find(action=>action.id===lightButton.actionId).commands.length,1);
   await command('browsingContext.reload',{context:editor,wait:'complete'});
   await wait(editor,`document.querySelector('[data-button-id="${lightButton.id}"]')!==null`);
@@ -485,6 +494,86 @@ try {
   const toggleScreenshot=await command('browsingContext.captureScreenshot',{context:tablet});
   await writeFile('artifacts/toggle.png',Buffer.from(toggleScreenshot.data,'base64'));
   console.log('PASS: stale poll protection and narrow-screen microphone switch rendering. Real microphone was not changed.');
+  // Tabs stay local to each browser and retain independent layouts/actions through save and reload.
+  await command('browsingContext.activate', { context: editor });
+  await evaluate(editor, "window.prompt = () => 'Audio'; document.getElementById('add-tab').click()");
+  await wait(editor, `Array.from(document.querySelectorAll('[role=tab]')).some(tab => tab.textContent === 'Audio' && tab.getAttribute('aria-selected') === 'true')`);
+  await evaluate(editor, "document.getElementById('columns').value = '2'; document.getElementById('rows').value = '2'; document.getElementById('resize').click()");
+  const swipeMarker = join(scratch, 'swipe-activated.txt');
+  const swipeArgs = ['-e', 'require("node:fs").writeFileSync(process.argv[1], "tap")', swipeMarker];
+  await evaluate(editor, `(() => {
+    document.getElementById('button-label').value = 'Swipe safe';
+    const type = document.getElementById('action-type'); type.value = 'command'; type.dispatchEvent(new Event('change'));
+    document.getElementById('action-executable').value = ${JSON.stringify(process.execPath)};
+    document.getElementById('action-args').value = ${JSON.stringify(JSON.stringify(swipeArgs))};
+  })()`);
+  await chooseIcon(editor, 'music');
+  await evaluate(editor, "document.getElementById('button-form').requestSubmit(); window.prompt = () => 'Audio controls'; document.getElementById('rename-tab').click(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  await command('browsingContext.reload', { context: editor, wait: 'complete' });
+  await wait(editor, `Array.from(document.querySelectorAll('[role=tab]')).some(tab => tab.textContent === 'Audio controls' && tab.getAttribute('aria-selected') === 'true')`);
+  const tabbedSaved = await readSaved();
+  const audioTab = tabbedSaved.tabs.find(tab => tab.name === 'Audio controls');
+  assert.deepEqual(audioTab.layout, { type: 'grid', columns: 2, rows: 2 });
+  assert.deepEqual(audioTab.buttons.map(({ label, x, y }) => ({ label, x, y })), [{ label: 'Swipe safe', x: 0, y: 0 }]);
+  assert.equal(tabbedSaved.tabs[0].layout.columns, 4, 'Main keeps its independent grid');
+  const mainAction = tabbedSaved.tabs[0].buttons.find(button => button.label === 'Updated live');
+  assert.ok(mainAction, 'tab gesture sentinel needs the configured Main command button');
+  const mainSelector = '[data-button-id="' + mainAction.id + '"]';
+  const audioSelector = '[data-button-id="' + audioTab.buttons[0].id + '"]';
+  await command('browsingContext.activate', { context: tablet });
+  await command('browsingContext.setViewport', { context: tablet, viewport: { width: 800, height: 600 } });
+  await wait(tablet, `Array.from(document.querySelectorAll('[role=tab]')).some(tab => tab.textContent === 'Audio controls')`);
+  assert.equal(await evaluate(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Main', 'desktop tab selection does not force a tablet tab');
+  await writeFile(marker, 'main-left-sentinel'); await writeFile(swipeMarker, 'audio-left-sentinel');
+  console.log('STAGE: trusted touch left swipe starts on Main button and must select Audio controls without either action.');
+  await touchGesture(tablet, mainSelector, -90);
+  await wait(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent === 'Audio controls'`);
+  assert.equal(await readFile(marker, 'utf8'), 'main-left-sentinel', 'left swipe must not activate its Main button');
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'audio-left-sentinel', 'left swipe must not activate the destination tab button');
+  await writeFile(marker, 'main-right-sentinel'); await writeFile(swipeMarker, 'audio-right-sentinel');
+  console.log('STAGE: trusted touch right swipe starts on Audio button and must select Main without either action.');
+  await touchGesture(tablet, audioSelector, 90);
+  await wait(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent === 'Main'`);
+  assert.equal(await readFile(marker, 'utf8'), 'main-right-sentinel', 'right swipe must not activate the destination Main button');
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'audio-right-sentinel', 'right swipe must not activate its Audio button');
+  await writeFile(marker, 'main-first-boundary'); await writeFile(swipeMarker, 'audio-first-boundary');
+  console.log('STAGE: trusted right swipe at first tab must not wrap or activate Main.');
+  await touchGesture(tablet, mainSelector, 90);
+  await wait(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent === 'Main'`);
+  assert.equal(await readFile(marker, 'utf8'), 'main-first-boundary', 'first-tab boundary swipe must not activate Main');
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'audio-first-boundary', 'first-tab boundary swipe must not activate Audio');
+  await writeFile(marker, 'main-to-audio'); await writeFile(swipeMarker, 'audio-last-boundary');
+  console.log('STAGE: trusted left swipe returns to Audio, then a left boundary swipe must not wrap or activate either button.');
+  await touchGesture(tablet, mainSelector, -90);
+  await wait(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent === 'Audio controls'`);
+  assert.equal(await readFile(marker, 'utf8'), 'main-to-audio', 'return swipe must not activate Main');
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'audio-last-boundary', 'return swipe must not activate Audio');
+  await touchGesture(tablet, audioSelector, -90);
+  await wait(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent === 'Audio controls'`);
+  assert.equal(await readFile(marker, 'utf8'), 'main-to-audio', 'last-tab boundary swipe must not activate Main');
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'audio-last-boundary', 'last-tab boundary swipe must not activate Audio');
+  await writeFile(marker, 'main-vertical-sentinel'); await writeFile(swipeMarker, 'audio-vertical-sentinel');
+  console.log('STAGE: vertical touch gesture on Audio button must not change tabs or activate an action.');
+  await touchGesture(tablet, audioSelector, 4, 100);
+  await wait(tablet, `document.querySelector('[role=tab][aria-selected=true]').textContent === 'Audio controls'`);
+  assert.equal(await readFile(marker, 'utf8'), 'main-vertical-sentinel', 'vertical gesture must not activate Main');
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'audio-vertical-sentinel', 'vertical gesture must not activate Audio');
+  await writeFile(swipeMarker, 'audio-touch-tap-sentinel');
+  console.log('STAGE: a trusted touch tap after swipe suppression must execute the Audio action.');
+  await touchTap(tablet, audioSelector);
+  await wait(tablet, `document.getElementById('notice').textContent === 'Swipe safe — done'`);
+  assert.equal(await readFile(swipeMarker, 'utf8'), 'tap', 'the next intentional touch tap works after swipe suppression');
+  await command('browsingContext.activate', { context: editor });
+  await evaluate(editor, `Array.from(document.querySelectorAll('[role=tab]')).find(tab => tab.textContent === 'Audio controls').click(); window.confirm = () => false; document.getElementById('delete-tab').click()`);
+  assert.equal(await evaluate(editor, `Array.from(document.querySelectorAll('[role=tab]')).some(tab => tab.textContent === 'Audio controls')`), true, 'cancelled populated-tab deletion leaves the draft intact');
+  await evaluate(editor, "window.confirm = () => true; document.getElementById('delete-tab').click()" );
+  await wait(editor, `document.querySelectorAll('[role=tab]').length === 1`);
+  assert.equal(await evaluate(editor, `document.getElementById('delete-tab').disabled`), true, 'the final tab cannot be deleted');
+  await evaluate(editor, `document.getElementById('save').click()`);
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  assert.equal((await readSaved()).tabs.length, 1, 'confirmed deletion persists only after Save deck');
+  console.log('PASS: independent named grids persist, remain local per browser, and swipe safely changes tabs without activation.');
   assert.deepEqual(errors, []);
   console.log('PASS: narrow viewport has no page overflow; no browser console errors.');
   await command('session.end');

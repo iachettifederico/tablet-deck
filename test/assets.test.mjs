@@ -10,7 +10,7 @@ test('tablet and desktop ship custom icons, local assets and no external resourc
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(dataDir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  for (const path of ['/', '/editor', '/deck', '/app.mjs', '/model.mjs', '/shortcuts.mjs', '/icons.mjs', '/fontawesome/catalog.json', '/fontawesome/LICENSE.txt', '/style.css', '/icon.svg', '/manifest.webmanifest']) {
+  for (const path of ['/', '/editor', '/deck', '/app.mjs', '/model.mjs', '/tabs.mjs', '/swipes.mjs', '/shortcuts.mjs', '/icons.mjs', '/fontawesome/catalog.json', '/fontawesome/LICENSE.txt', '/style.css', '/icon.svg', '/manifest.webmanifest']) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200, path);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
@@ -26,6 +26,7 @@ test('tablet and desktop ship custom icons, local assets and no external resourc
       assert.doesNotMatch(content, /id="toggle-target"/);
       assert.match(content,/One action command toggles/);
       assert.match(content, /id="deck-fullscreen"[^>]*aria-label="Enter fullscreen"/);
+      for (const id of ['tab-list', 'add-tab', 'rename-tab', 'delete-tab']) assert.ok(content.includes(`id="${id}"`), id);
       assert.doesNotMatch(content, /(?:src|href)="https?:/);
     }
     if (path === '/fontawesome/catalog.json') assert.equal(JSON.parse(content).icons.length, 2163);

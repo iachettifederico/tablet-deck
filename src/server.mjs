@@ -20,6 +20,7 @@ const assets = new Map([
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/model.mjs', ['model.mjs', 'text/javascript; charset=utf-8']],
   ['/tabs.mjs', ['tabs.mjs', 'text/javascript; charset=utf-8']],
+  ['/swipes.mjs', ['swipes.mjs', 'text/javascript; charset=utf-8']],
   ['/shortcuts.mjs', ['shortcuts.mjs', 'text/javascript; charset=utf-8']],
   ['/icons.mjs', ['icons.mjs', 'text/javascript; charset=utf-8']],
   ['/toggles.mjs', ['toggles.mjs', 'text/javascript; charset=utf-8']],

@@ -235,9 +235,17 @@ To intentionally regenerate the shipped Font Awesome catalog after updating its 
 
 Tests use isolated directories inside the project and harmless executables. Generic-toggle and legacy microphone API/Firefox checks use fake commands, a fake `wpctl` and isolated state; they never mutate your real controls/microphone. They cover one/two-command modes, default/custom labels, independent state, empty-body compatibility, desired-state idempotency, external changes, unavailable/time-bounded probes, write failures, concurrent taps, focus and stale-poll protection. Real-hardware microphone switching remains a manual check. Keyboard integration tests use a fake xdotool to verify exact dispatch without typing into your desktop. The Firefox smoke test exercises creating, positioning, dragging, saving, tablet activation, live updates, and a narrow viewport; screenshots are written to ignored `artifacts/`. These checks do not prove real hardware keyboard injection or on-tablet browser behavior.
 
-## Tabbed configuration development contract
+## Tabs and independent grids
 
-Saved single-grid decks remain schema version 1 until an editor explicitly saves the schema version 2 tabbed form. The browser may adapt schema 1 to an in-memory Main tab, but startup never rewrites configuration files. Schema 2 stores independent tab grids and shared actions; an older schema 1 editor must refresh instead of overwriting a saved tabbed deck.
+Use the tab strip above the deck to choose a named tab. In the desktop editor, **Add tab**, **Rename**, and **Delete** manage up to16 tabs; names are trimmed and limited to60 characters. A tab has its own 1×1–8×8 grid, button positions, and dimensions, while configured actions remain shared. Deleting the final tab is disabled, and deleting a populated tab asks for confirmation before changing the unsaved draft.
+
+On tablet views, swipe left across the deck to advance and right to go back. Swipes stop at the first and last tab rather than wrapping; short or vertical gestures continue to behave as ordinary scrolling/tapping. Tabs are local to each browser: choosing Audio on a tablet never switches the editor or another device. The tab strip scrolls horizontally for long names, while `/deck` keeps it in a small viewport-fitted row above the grid.
+
+Click **Save deck** to persist tab and grid changes. Reloading the page keeps the browser's selected tab when it still exists, otherwise it safely selects the first tab. Applied but unsaved edits remain in the browser while you navigate between tabs.
+
+### Migration
+
+Saved single-grid decks remain schema version 1 until an editor explicitly saves the schema version 2 tabbed form. The browser adapts a legacy deck in memory as a Main tab without rewriting configuration files at startup; the first explicit **Save deck** writes schema version2 with `tabs` and shared `actions`. Schema2 decks require an older editor/tablet page to refresh before saving, preventing a stale one-grid client from erasing tabs. Existing buttons, actions, icons, pairing, and generic toggle behavior are retained.
 
 ## Architecture and next steps
 

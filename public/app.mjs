@@ -1,4 +1,6 @@
 import { gridCells, moveButton, resizeGrid, upsertButton, removeButton } from './model.mjs';
+import { tabsOf, getTab, toTabbed, addTab, renameTab, removeTab } from './tabs.mjs';
+import { swipeDirection, adjacentTabId } from './swipes.mjs';
 import { MODIFIERS, normalizeShortcut, toggleModifier } from './shortcuts.mjs';
 import { validateSvgDataUrl, catalogPage, validateIconCatalog } from './icons.mjs';
 import { toggleView, toggleIcon, MICROPHONE_EXAMPLE } from './toggles.mjs';
@@ -12,12 +14,12 @@ $('deck-fullscreen').hidden = !deckOnly;
 if (deckOnly) document.title = 'Deck · Tablet Deck';
 const storageKey = `tablet-deck-${editor ? 'editor' : 'device'}`;
 let token = ''; let config; let selection; let dirty = false; let online = false; let pending = false;
-let refreshing = false; let draggedId; let noticeTimer; let pairingBusy = false;
+let activeTabId; let refreshing = false; let draggedId; let noticeTimer; let pairingBusy = false;
 let iconSvgDraft; let offIconSvgDraft; let iconTarget = 'on';
 let toggleStates = {}; let toggleWriting = false; let stateEpoch = 0; let legacyToggleDraft;
 let iconCatalog = []; let iconCatalogStatus = 'idle'; let iconPage = 0;
 const iconLookup = new Map();
-try { token = localStorage.getItem(storageKey) || ''; } catch { /* Private storage may be disabled. */ }
+try { token = localStorage.getItem(storageKey) || ''; activeTabId = localStorage.getItem(`${storageKey}-active-tab`) || undefined; } catch { /* Private storage may be disabled. */ }
 const fragment = new URLSearchParams(location.hash.slice(1));
 if (fragment.has('token')) {
   token = fragment.get('token');
@@ -28,6 +30,51 @@ function uniqueId(prefix) {
   // randomUUID requires a secure context; the initial LAN transport is HTTP.
   const bytes = crypto.getRandomValues(new Uint8Array(12));
   return prefix + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+function activeTab() {
+  if (!config) return undefined;
+  const tabs = tabsOf(config);
+  if (!tabs.some(tab => tab.id === activeTabId)) activeTabId = tabs[0]?.id;
+  return getTab(config, activeTabId);
+}
+function saveActiveTab() {
+  try { localStorage.setItem(`${storageKey}-active-tab`, activeTabId); } catch { /* Keep the current tab in memory. */ }
+}
+function resetEditorSelection() {
+  if (!editor || !config) return;
+  const tab = activeTab();
+  $('columns').value = tab.layout.columns; $('rows').value = tab.layout.rows;
+  const first = tab.buttons[0];
+  selectCell(first?.x || 0, first?.y || 0, first);
+}
+function setActiveTab(id, { focus = false } = {}) {
+  if (!config || !tabsOf(config).some(tab => tab.id === id)) return;
+  activeTabId = id; saveActiveTab(); selection = undefined; toggleStates = {}; stateEpoch++;
+  renderTabs(); renderGrid();
+  if (editor) resetEditorSelection();
+  if (focus) document.getElementById(`tab-${id}`)?.focus({ preventScroll: true });
+  refreshToggleStates().catch(() => { /* The regular poll reports disconnection. */ });
+}
+function renderTabs() {
+  if (!config) return;
+  const list = $('tab-list'); list.replaceChildren();
+  const tabs = tabsOf(config); const tab = activeTab();
+  $('deck-tabpanel').setAttribute('aria-labelledby', `tab-${tab.id}`);
+  for (const item of tabs) {
+    const control = document.createElement('button'); control.type = 'button'; control.id = `tab-${item.id}`;
+    control.role = 'tab'; control.textContent = item.name; control.title = item.name;
+    control.setAttribute('aria-selected', String(item.id === activeTabId));
+    control.setAttribute('aria-controls', 'deck-tabpanel'); control.tabIndex = item.id === activeTabId ? 0 : -1;
+    control.addEventListener('click', () => setActiveTab(item.id));
+    control.addEventListener('keydown', event => {
+      const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      const next = event.key === 'Home' ? tabs[0].id : event.key === 'End' ? tabs.at(-1).id : direction ? adjacentTabId(tabs, activeTabId, direction) : undefined;
+      if (!next) return;
+      event.preventDefault(); setActiveTab(next, { focus: true });
+    });
+    list.append(control);
+  }
+  $('rename-tab').disabled = !editor; $('delete-tab').disabled = !editor || tabs.length <= 1;
 }
 function notify(message, error = false) {
   clearTimeout(noticeTimer);
@@ -49,7 +96,7 @@ function connected(value) {
 }
 async function api(path, { method = 'GET', body } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), method === 'POST' || path === '/api/state' ? 20000 : 5000);
+  const timer = setTimeout(() => controller.abort(), method === 'POST' || path.startsWith('/api/state') ? 20000 : 5000);
   try {
     const response = await fetch(path, {
       method, signal: controller.signal, cache: 'no-store',
@@ -81,11 +128,11 @@ async function api(path, { method = 'GET', body } = {}) {
 function changed() {
   dirty = true; toggleStates = {}; stateEpoch++;
   $('save-state').textContent = 'Unsaved changes';
-  renderGrid();
+  renderTabs(); renderGrid();
 }
 function selectCell(x, y, button) {
   selection = button ? structuredClone(button) : { id: uniqueId('b-'), actionId: uniqueId('a-'), x, y };
-  const action = button && config.actions.find(action => action.id === button.actionId);
+  const action = button && config.actions?.find(action => action.id === button.actionId);
   $('cell-label').textContent = `Cell ${x + 1}, ${y + 1}`;
   $('button-label').value = button?.label || '';
   $('button-color').value = button?.color || '#59e1c5';
@@ -272,8 +319,9 @@ function isToggle(button) {
 }
 function updateButtonStates() {
   if (!config) return;
+  const tab = activeTab();
   for (const element of document.querySelectorAll('.deck-button')) {
-    const button = config.buttons.find(button => button.id === element.dataset.buttonId);
+    const button = tab.buttons.find(button => button.id === element.dataset.buttonId);
     if (!button) continue;
     if (!isToggle(button)) { if (!editor) element.disabled = !online || pending; continue; }
     const state = toggleStates[button.id];
@@ -294,16 +342,17 @@ function updateButtonStates() {
     element.title = view.known ? `${button.label} — ${view.label}` : state?.error || view.label;
   }
   const selected = selection && toggleStates[selection.id];
-  const selectedButton = config.buttons.find(button => button.id === selection?.id);
+  const selectedButton = tab.buttons.find(button => button.id === selection?.id);
   const view = toggleView(selected, { online, busy: toggleWriting, onLabel: selectedButton?.onLabel, offLabel: selectedButton?.offLabel });
   $('toggle-status').textContent = view.known ? `${selectedButton?.label || 'Toggle'} — ${view.label}` : selected?.error || (online ? 'Save deck to read toggle state.' : 'Computer disconnected.');
 }
 async function refreshToggleStates() {
-  if (!config?.buttons.some(isToggle) || toggleWriting || (editor && dirty)) return;
-  const epoch = stateEpoch;
-  const result = await api('/api/state');
-  // An earlier poll must not overwrite a newer activation result or reconnect.
-  if (epoch !== stateEpoch || toggleWriting || result.revision !== config.revision) return;
+  const tab = config && activeTab();
+  if (!tab?.buttons.some(isToggle) || toggleWriting || (editor && dirty)) return;
+  const epoch = stateEpoch; const tabId = activeTabId;
+  const result = await api(`/api/state?tab=${encodeURIComponent(tabId)}`);
+  // An earlier poll must not overwrite a newer activation result, tab switch, or reconnect.
+  if (epoch !== stateEpoch || tabId !== activeTabId || toggleWriting || result.revision !== config.revision) return;
   toggleStates = result.states;
   updateButtonStates();
 }
@@ -333,17 +382,18 @@ async function activate(button, element) {
 }
 function renderGrid() {
   if (!config) return;
+  const tab = activeTab();
   // Each renderer consumes the same button model; action execution never depends on placement.
   const renderers = { grid: renderGridLayout };
-  const renderer = renderers[config.layout.type];
+  const renderer = renderers[tab.layout.type];
   if (!renderer) { notify('Unsupported layout. Update this client.', true); return; }
   renderer();
 }
 function renderGridLayout() {
-  const deck = $('deck'); deck.replaceChildren();
-  deck.style.gridTemplateColumns = `repeat(${config.layout.columns}, minmax(${deckOnly ? '0' : '72px'}, 1fr))`;
-  deck.style.gridTemplateRows = deckOnly ? `repeat(${config.layout.rows}, minmax(0, 1fr))` : '';
-  for (const { x, y, button } of gridCells(config)) {
+  const tab = activeTab(); const deck = $('deck'); deck.replaceChildren();
+  deck.style.gridTemplateColumns = `repeat(${tab.layout.columns}, minmax(${deckOnly ? '0' : '72px'}, 1fr))`;
+  deck.style.gridTemplateRows = deckOnly ? `repeat(${tab.layout.rows}, minmax(0, 1fr))` : '';
+  for (const { x, y, button } of gridCells(config, activeTabId)) {
     const cell = document.createElement('div'); cell.className = 'deck-cell';
     cell.dataset.x = x; cell.dataset.y = y;
     if (button) {
@@ -387,26 +437,81 @@ function renderGridLayout() {
         const id = event.dataTransfer.getData('text/plain');
         if (!draggedId || id !== draggedId) return;
         try {
-          config = moveButton(config, id, x, y); changed();
-          const moved = config.buttons.find(button => button.id === id); selectCell(x, y, moved);
+          config = moveButton(config, id, x, y, activeTabId); changed();
+          const moved = activeTab().buttons.find(button => button.id === id); selectCell(x, y, moved);
         } catch (error) { notify(error.message, true); }
       });
     }
     deck.append(cell);
   }
   updateButtonStates();
-  $('deck-hint').textContent = editor ? 'Click a cell to edit · Drag buttons to move · Drop onto a button to swap' : config.buttons.length ? 'Made for the way you work.' : 'Your deck is ready. Add your first button in the computer editor.';
+  $('deck-hint').textContent = editor ? 'Click a cell to edit · Drag buttons to move · Drop onto a button to swap' : tab.buttons.length ? 'Made for the way you work.' : 'Your deck is ready. Add your first button in the computer editor.';
+}
+$('add-tab').addEventListener('click', () => {
+  if (!config || tabsOf(config).length >= 16) { notify('A deck can have at most 16 tabs.', true); return; }
+  const name = prompt('Name this tab', `Tab ${tabsOf(config).length + 1}`);
+  if (name === null) return;
+  try {
+    config = addTab(config, name.trim(), uniqueId('tab-')); activeTabId = config.tabs.at(-1).id; saveActiveTab();
+    changed(); resetEditorSelection();
+  } catch (error) { notify(error.message, true); }
+});
+$('rename-tab').addEventListener('click', () => {
+  if (!config) return;
+  const tab = activeTab(); const name = prompt('Rename tab', tab.name);
+  if (name === null) return;
+  try { config = renameTab(config, activeTabId, name.trim()); changed(); }
+  catch (error) { notify(error.message, true); }
+});
+$('delete-tab').addEventListener('click', () => {
+  if (!config) return;
+  const tab = activeTab();
+  if (tabsOf(config).length === 1) return;
+  if (tab.buttons.length && !confirm(`Delete ${tab.name} and its ${tab.buttons.length} button${tab.buttons.length === 1 ? '' : 's'}?`)) return;
+  try {
+    const index = tabsOf(config).findIndex(item => item.id === activeTabId);
+    config = removeTab(config, activeTabId);
+    activeTabId = tabsOf(config)[Math.min(index, tabsOf(config).length - 1)].id; saveActiveTab();
+    changed(); resetEditorSelection();
+  } catch (error) { notify(error.message, true); }
+});
+if (!editor) {
+  const deck = $('deck'); let gesture; let suppressClick = false; const pointers = new Set();
+  deck.addEventListener('pointerdown', event => {
+    suppressClick = false;
+    if (!['touch', 'pen'].includes(event.pointerType)) return;
+    pointers.add(event.pointerId);
+    if (pointers.size !== 1) { gesture = undefined; return; }
+    gesture = { pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY } };
+    deck.setPointerCapture?.(event.pointerId);
+  });
+  deck.addEventListener('pointerup', event => {
+    const current = gesture;
+    pointers.delete(event.pointerId);
+    if (!current || current.pointerId !== event.pointerId) return;
+    gesture = undefined;
+    const direction = swipeDirection(current.start, { x: event.clientX, y: event.clientY });
+    if (!direction) return;
+    // Consume this pointer's click even at a boundary; the next pointerdown enables a deliberate tap.
+    suppressClick = true;
+    const next = adjacentTabId(tabsOf(config), activeTabId, direction);
+    if (next && next !== activeTabId) setActiveTab(next);
+  });
+  deck.addEventListener('pointercancel', event => { pointers.delete(event.pointerId); gesture = undefined; });
+  deck.addEventListener('click', event => {
+    // Keyboard-generated clicks have detail 0 and must never be swallowed by an old swipe.
+    if (suppressClick && event.detail > 0) { event.preventDefault(); event.stopImmediatePropagation(); suppressClick = false; }
+  }, true);
 }
 async function load() {
   if (!token) { $('pair-panel').hidden = false; $('workspace').hidden = true; return; }
-  config = await api(editor ? '/api/config' : '/api/deck');
-  toggleStates = {}; stateEpoch++;
+  config = toTabbed(await api(editor ? '/api/config' : '/api/deck'));
+  activeTab(); saveActiveTab(); toggleStates = {}; stateEpoch++;
   $('pair-panel').hidden = true; $('workspace').hidden = false;
-  connected(true); renderGrid();
+  connected(true); renderTabs(); renderGrid();
   if (editor) {
     dirty = false; $('save-state').textContent = 'All changes saved';
-    $('columns').value = config.layout.columns; $('rows').value = config.layout.rows;
-    const first = config.buttons[0]; selectCell(first?.x || 0, first?.y || 0, first);
+    resetEditorSelection();
     await refreshPairing();
   }
   await refreshToggleStates();
@@ -501,11 +606,12 @@ $('action-type').addEventListener('change', actionFields);
 $('button-form').addEventListener('submit', event => {
   event.preventDefault(); if (!selection || !config) return;
   try {
+    const tab = activeTab();
     const x = Number($('button-column').value) - 1; const y = Number($('button-row').value) - 1;
-    if (x < 0 || y < 0 || x >= config.layout.columns || y >= config.layout.rows || !Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Choose a position inside the grid.');
-    const occupied = config.buttons.find(button => button.x === x && button.y === y && button.id !== selection.id);
+    if (x < 0 || y < 0 || x >= tab.layout.columns || y >= tab.layout.rows || !Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Choose a position inside the grid.');
+    const occupied = tab.buttons.find(button => button.x === x && button.y === y && button.id !== selection.id);
     if (occupied) throw new Error('That cell is occupied. Drag buttons to swap their positions.');
-    if (!iconSvgDraft && !config.buttons.some(button => button.id === selection.id)) throw new Error('Choose a Font Awesome icon before adding the button.');
+    if (!iconSvgDraft && !tab.buttons.some(button => button.id === selection.id)) throw new Error('Choose a Font Awesome icon before adding the button.');
     // Keep legacy fallback metadata without exposing a manual icon input.
     const button = { ...selection, x, y, label: $('button-label').value.trim(), icon: selection.icon || '✦', color: $('button-color').value };
     if (!button.label) throw new Error('Label is required.');
@@ -531,7 +637,7 @@ $('button-form').addEventListener('submit', event => {
       action.args = JSON.parse($('action-args').value);
       if (!Array.isArray(action.args) || action.args.some(arg => typeof arg !== 'string')) throw new Error('Arguments must be a JSON array of strings.');
     }
-    config = upsertButton(config, button, action); changed(); selectCell(x, y, button);
+    config = upsertButton(config, button, action, activeTabId); changed(); selectCell(x, y, button);
     notify('Button updated. Save deck to send changes to your tablet.');
   } catch (error) { notify(error instanceof SyntaxError ? 'Arguments must be valid JSON, for example ["https://example.com"].' : error.message, true); }
 });
@@ -542,8 +648,8 @@ $('delete').addEventListener('click', () => {
 $('resize').addEventListener('click', () => {
   if (!config) return;
   try {
-    config = resizeGrid(config, Number($('columns').value), Number($('rows').value));
-    changed(); const first = config.buttons[0]; selectCell(first?.x || 0, first?.y || 0, first);
+    config = resizeGrid(config, Number($('columns').value), Number($('rows').value), activeTabId);
+    changed(); resetEditorSelection();
   } catch (error) { notify(error.message, true); }
 });
 $('save').addEventListener('click', async () => {
@@ -553,7 +659,7 @@ $('save').addEventListener('click', async () => {
   try {
     const saved = await api('/api/config', { method: 'PUT', body: draft });
     // Preserve edits made while the save was in flight.
-    if (config === draft) { config = saved; dirty = false; $('save-state').textContent = 'All changes saved'; }
+    if (config === draft) { config = toTabbed(saved); activeTab(); saveActiveTab(); dirty = false; $('save-state').textContent = 'All changes saved'; renderTabs(); renderGrid(); }
     else { config.revision = saved.revision; dirty = true; }
     connected(true); notify('Deck saved. Your tablet will update automatically.');
   } catch (error) { notify(error.message, true); }
@@ -568,7 +674,7 @@ if (editor) {
   document.title = 'Editor · Tablet Deck';
   $('mode-label').textContent = 'YOUR DESKTOP WORKSPACE'; $('page-title').textContent = 'A place for every action.';
   $('page-description').textContent = 'Build your deck here. Keep your flow over there.';
-  $('editor-actions').hidden = false; $('editor-toolbar').hidden = false; $('inspector').hidden = false;
+  $('editor-actions').hidden = false; $('editor-toolbar').hidden = false; $('tab-actions').hidden = false; $('inspector').hidden = false;
   $('content-layout').classList.add('editing'); actionFields();
 }
 try { await load(); } catch (error) { notify(error.message, true); }
@@ -577,11 +683,11 @@ setInterval(async () => {
   refreshing = true;
   try {
     if (!pending) {
-      const latest = await api(editor ? '/api/config' : '/api/deck');
+      const latest = toTabbed(await api(editor ? '/api/config' : '/api/deck'));
       connected(true);
       if (!editor && latest.revision !== config?.revision) {
-        config = latest; toggleStates = {}; stateEpoch++;
-        $('pair-panel').hidden = true; $('workspace').hidden = false; renderGrid();
+        config = latest; activeTab(); saveActiveTab(); toggleStates = {}; stateEpoch++;
+        $('pair-panel').hidden = true; $('workspace').hidden = false; renderTabs(); renderGrid();
       }
     }
     await refreshToggleStates();
