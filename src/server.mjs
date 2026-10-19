@@ -19,6 +19,7 @@ const assets = new Map([
   ['/deck', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/model.mjs', ['model.mjs', 'text/javascript; charset=utf-8']],
+  ['/tabs.mjs', ['tabs.mjs', 'text/javascript; charset=utf-8']],
   ['/shortcuts.mjs', ['shortcuts.mjs', 'text/javascript; charset=utf-8']],
   ['/icons.mjs', ['icons.mjs', 'text/javascript; charset=utf-8']],
   ['/toggles.mjs', ['toggles.mjs', 'text/javascript; charset=utf-8']],
@@ -38,14 +39,11 @@ const id = value => text(value, 64) && /^[a-zA-Z0-9_-]+$/.test(value);
 
 export function validateConfig(value) {
   const invalid = () => { throw problem(400, 'Invalid configuration. Check grid, buttons and actions.'); };
-  if (!plain(value) || value.schemaVersion !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 0) invalid();
-  const { layout, buttons, actions } = value;
-  if (!plain(layout) || layout.type !== 'grid' || !Number.isInteger(layout.columns) || !Number.isInteger(layout.rows) || layout.columns < 1 || layout.columns > 8 || layout.rows < 1 || layout.rows > 8) invalid();
-  if (!Array.isArray(buttons) || buttons.length > 64 || !Array.isArray(actions) || actions.length > 64) invalid();
+  if (!plain(value) || ![1, 2].includes(value.schemaVersion) || !Number.isSafeInteger(value.revision) || value.revision < 0 || !Array.isArray(value.actions) || value.actions.length > 64) invalid();
   const command = value => plain(value) && text(value.executable, 512) && Array.isArray(value.args) && value.args.length <= 64 && value.args.every(arg => typeof arg === 'string' && arg.length <= 4096 && !arg.includes('\0'));
   const normalizeCommand = ({ executable, args }) => ({ executable, args: [...args] });
   const actionIds = new Set();
-  for (const action of actions) {
+  for (const action of value.actions) {
     if (!plain(action) || !id(action.id) || actionIds.has(action.id)) invalid();
     actionIds.add(action.id);
     if (action.type === 'keys') {
@@ -58,32 +56,49 @@ export function validateConfig(value) {
       } else if (!command(action.stateCommand) || !Array.isArray(action.commands) || ![1, 2].includes(action.commands.length) || !action.commands.every(command)) invalid();
     } else invalid();
   }
+  const normalizeActions = () => value.actions.map(action => {
+    if (action.type === 'keys') return { id: action.id, type: 'keys', keys: normalizeShortcut(action.keys) };
+    if (action.type === 'toggle') return action.target ? { id: action.id, type: 'toggle', target: action.target } : { id: action.id, type: 'toggle', stateCommand: normalizeCommand(action.stateCommand), commands: action.commands.map(normalizeCommand) };
+    return { id: action.id, type: 'command', executable: action.executable, args: [...action.args] };
+  });
+  const normalizeLayout = layout => {
+    if (!plain(layout) || layout.type !== 'grid' || !Number.isInteger(layout.columns) || !Number.isInteger(layout.rows) || layout.columns < 1 || layout.columns > 8 || layout.rows < 1 || layout.rows > 8) invalid();
+    return { type: 'grid', columns: layout.columns, rows: layout.rows };
+  };
   const buttonIds = new Set();
-  const cells = new Set();
-  for (const button of buttons) {
-    if (!plain(button) || !id(button.id) || buttonIds.has(button.id) || !text(button.label, 60) || !text(button.icon, 12) || !/^#[a-fA-F0-9]{6}$/.test(button.color) || !actionIds.has(button.actionId)) invalid();
-    if (['onLabel', 'offLabel'].some(key => Object.hasOwn(button, key) && !text(button[key], 60))) invalid();
-    if (!Number.isInteger(button.x) || !Number.isInteger(button.y) || button.x < 0 || button.y < 0 || button.x >= layout.columns || button.y >= layout.rows) invalid();
-    for (const field of ['iconSvg', 'offIconSvg']) {
-      if (Object.hasOwn(button, field)) {
+  const normalizeButtons = (buttons, layout) => {
+    if (!Array.isArray(buttons)) invalid();
+    const cells = new Set();
+    return buttons.map(button => {
+      if (!plain(button) || !id(button.id) || buttonIds.has(button.id) || !text(button.label, 60) || !text(button.icon, 12) || !/^#[a-fA-F0-9]{6}$/.test(button.color) || !actionIds.has(button.actionId)) invalid();
+      if (['onLabel', 'offLabel'].some(key => Object.hasOwn(button, key) && !text(button[key], 60))) invalid();
+      if (!Number.isInteger(button.x) || !Number.isInteger(button.y) || button.x < 0 || button.y < 0 || button.x >= layout.columns || button.y >= layout.rows) invalid();
+      for (const field of ['iconSvg', 'offIconSvg']) if (Object.hasOwn(button, field)) {
         try { validateSvgDataUrl(button[field]); } catch { invalid(); }
       }
-    }
-    const cell = `${button.x},${button.y}`;
-    if (cells.has(cell)) invalid();
-    buttonIds.add(button.id); cells.add(cell);
-  }
-  // Normalize rather than persisting arbitrary client properties.
-  return {
-    schemaVersion: 1, revision: value.revision,
-    layout: { type: 'grid', columns: layout.columns, rows: layout.rows },
-    buttons: buttons.map(({ id, label, icon, iconSvg, offIconSvg, color, x, y, actionId, onLabel, offLabel }) => ({ id, label, icon, color, x, y, actionId, ...(iconSvg === undefined ? {} : { iconSvg }), ...(offIconSvg === undefined ? {} : { offIconSvg }), ...(onLabel === undefined ? {} : { onLabel }), ...(offLabel === undefined ? {} : { offLabel }) })),
-    actions: actions.map(action => {
-      if (action.type === 'keys') return { id: action.id, type: 'keys', keys: normalizeShortcut(action.keys) };
-      if (action.type === 'toggle') return action.target ? { id: action.id, type: 'toggle', target: action.target } : { id: action.id, type: 'toggle', stateCommand: normalizeCommand(action.stateCommand), commands: action.commands.map(normalizeCommand) };
-      return { id: action.id, type: 'command', executable: action.executable, args: [...action.args] };
-    }),
+      const cell = `${button.x},${button.y}`;
+      if (cells.has(cell)) invalid();
+      buttonIds.add(button.id); cells.add(cell);
+      const { id: buttonId, label, icon, iconSvg, offIconSvg, color, x, y, actionId, onLabel, offLabel } = button;
+      return { id: buttonId, label, icon, color, x, y, actionId, ...(iconSvg === undefined ? {} : { iconSvg }), ...(offIconSvg === undefined ? {} : { offIconSvg }), ...(onLabel === undefined ? {} : { onLabel }), ...(offLabel === undefined ? {} : { offLabel }) };
+    });
   };
+  if (value.schemaVersion === 1) {
+    const layout = normalizeLayout(value.layout);
+    const buttons = normalizeButtons(value.buttons, layout);
+    if (buttons.length > 64) invalid();
+    return { schemaVersion: 1, revision: value.revision, layout, buttons, actions: normalizeActions() };
+  }
+  if (!Array.isArray(value.tabs) || value.tabs.length < 1 || value.tabs.length > 16) invalid();
+  const tabIds = new Set();
+  const tabs = value.tabs.map(tab => {
+    if (!plain(tab) || !id(tab.id) || tabIds.has(tab.id) || !text(tab.name, 60) || tab.name !== tab.name.trim()) invalid();
+    tabIds.add(tab.id);
+    const layout = normalizeLayout(tab.layout);
+    return { id: tab.id, name: tab.name, layout, buttons: normalizeButtons(tab.buttons, layout) };
+  });
+  if (buttonIds.size > 64) invalid();
+  return { schemaVersion: 2, revision: value.revision, tabs, actions: normalizeActions() };
 }
 
 export function localAddresses() {
@@ -195,7 +210,9 @@ export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-
             return send(res, 200, { ok: true });
           }
           if (req.method === 'PUT' && url.pathname === '/api/config') {
-            const next = validateConfig(await jsonBody(req, 2 * 1024 * 1024));
+            const body = await jsonBody(req, 2 * 1024 * 1024);
+            if (config.schemaVersion === 2 && body?.schemaVersion === 1) throw problem(409, 'This deck uses tabs. Refresh the editor before saving.');
+            const next = validateConfig(body);
             if (next.revision !== config.revision) throw problem(409, 'Configuration changed. Reload before saving.');
             next.revision++;
             mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
@@ -207,19 +224,32 @@ export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-
           }
         }
         if (req.method === 'GET' && url.pathname === '/api/deck') {
-          const { schemaVersion, revision, layout, buttons } = config;
-          return send(res, 200, { schemaVersion, revision, layout, buttons: buttons.map(({ actionId, ...button }) => ({ ...button, ...(config.actions.find(action => action.id === actionId)?.type === 'toggle' ? { control: 'toggle' } : {}) })) });
+          const publicButton = ({ actionId, ...button }) => ({ ...button, ...(config.actions.find(action => action.id === actionId)?.type === 'toggle' ? { control: 'toggle' } : {}) });
+          if (config.schemaVersion === 1) {
+            const { schemaVersion, revision, layout, buttons } = config;
+            return send(res, 200, { schemaVersion, revision, layout, buttons: buttons.map(publicButton) });
+          }
+          return send(res, 200, { schemaVersion: 2, revision: config.revision, tabs: config.tabs.map(({ id, name, layout, buttons }) => ({ id, name, layout, buttons: buttons.map(publicButton) })) });
         }
         if (req.method === 'GET' && url.pathname === '/api/state') {
           const snapshot = config;
-          const referenced = new Set(snapshot.buttons.map(button => button.actionId));
+          const tabs = snapshot.schemaVersion === 2 ? snapshot.tabs : [{ id: 'main', buttons: snapshot.buttons }];
+          const requested = url.searchParams.get('tab');
+          const selected = requested === null ? tabs : (() => {
+            const tab = tabs.find(item => item.id === requested);
+            if (!tab) throw problem(404, 'Tab not found.');
+            return [tab];
+          })();
+          const buttons = selected.flatMap(tab => tab.buttons);
+          const referenced = new Set(buttons.map(button => button.actionId));
           const actions = snapshot.actions.filter(action => action.type === 'toggle' && referenced.has(action.id));
           const sampled = new Map(await Promise.all(actions.map(async action => [action.id, action.target ? await microphone.read() : await toggles.read(action)])));
-          return send(res, 200, { revision: snapshot.revision, states: Object.fromEntries(snapshot.buttons.filter(button => sampled.has(button.actionId)).map(button => [button.id, sampled.get(button.actionId)])) });
+          return send(res, 200, { revision: snapshot.revision, states: Object.fromEntries(buttons.filter(button => sampled.has(button.actionId)).map(button => [button.id, sampled.get(button.actionId)])) });
         }
         if (req.method === 'POST' && url.pathname.startsWith('/api/activate/')) {
           const body = await jsonBody(req);
-          const button = config.buttons.find(item => item.id === url.pathname.slice('/api/activate/'.length));
+          const buttons = config.schemaVersion === 2 ? config.tabs.flatMap(tab => tab.buttons) : config.buttons;
+          const button = buttons.find(item => item.id === url.pathname.slice('/api/activate/'.length));
           if (!button) throw problem(404, 'Button not found.');
           const action = config.actions.find(action => action.id === button.actionId);
           if (action.type === 'toggle') {
@@ -231,7 +261,7 @@ export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-
             if (action.type === 'toggle') {
               const snapshot = config;
               const state = action.target ? await microphone.setOn(body.on) : await toggles.setOn(action, body.on);
-              const related = snapshot.buttons.filter(item => item.actionId === action.id);
+              const related = (snapshot.schemaVersion === 2 ? snapshot.tabs.flatMap(tab => tab.buttons) : snapshot.buttons).filter(item => item.actionId === action.id);
               return send(res, 200, { ok: true, state, states: Object.fromEntries(related.map(item => [item.id, state])), revision: snapshot.revision });
             }
             await execute(action, { timeoutMs, commandEnv });

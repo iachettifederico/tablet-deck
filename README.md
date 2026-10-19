@@ -235,6 +235,10 @@ To intentionally regenerate the shipped Font Awesome catalog after updating its 
 
 Tests use isolated directories inside the project and harmless executables. Generic-toggle and legacy microphone API/Firefox checks use fake commands, a fake `wpctl` and isolated state; they never mutate your real controls/microphone. They cover one/two-command modes, default/custom labels, independent state, empty-body compatibility, desired-state idempotency, external changes, unavailable/time-bounded probes, write failures, concurrent taps, focus and stale-poll protection. Real-hardware microphone switching remains a manual check. Keyboard integration tests use a fake xdotool to verify exact dispatch without typing into your desktop. The Firefox smoke test exercises creating, positioning, dragging, saving, tablet activation, live updates, and a narrow viewport; screenshots are written to ignored `artifacts/`. These checks do not prove real hardware keyboard injection or on-tablet browser behavior.
 
+## Tabbed configuration development contract
+
+Saved single-grid decks remain schema version 1 until an editor explicitly saves the schema version 2 tabbed form. The browser may adapt schema 1 to an in-memory Main tab, but startup never rewrites configuration files. Schema 2 stores independent tab grids and shared actions; an older schema 1 editor must refresh instead of overwriting a saved tabbed deck.
+
 ## Architecture and next steps
 
 | Boundary | Location | Responsibility |
