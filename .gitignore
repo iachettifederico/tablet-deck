@@ -1,0 +1,6 @@
+.tablet-deck/
+.test-*/
+.browser-*/
+node_modules/
+artifacts/
+.atl/

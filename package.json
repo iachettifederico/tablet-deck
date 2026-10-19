@@ -1,0 +1,23 @@
+{
+  "name": "tablet-deck",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local tablet control surface and desktop editor",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs",
+    "links": "node src/cli.mjs --links --lan",
+    "service:preview": "node scripts/install-service.mjs",
+    "service:install": "node scripts/install-service.mjs --install",
+    "icons:build": "node scripts/build-icon-catalog.mjs",
+    "icons:check": "node scripts/build-icon-catalog.mjs --check",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check src/command-toggles.mjs && node --check src/microphone.mjs && node --check public/toggles.mjs && node --check src/server.mjs && node --check src/cli.mjs && node --check public/app.mjs && node --check public/model.mjs && node --check public/shortcuts.mjs && node --check public/icons.mjs && node --check src/pairing.mjs && node --check src/user-service.mjs && node --check src/service.mjs && node --check scripts/install-service.mjs && node --check scripts/build-icon-catalog.mjs"
+  },
+  "devDependencies": {
+    "@fortawesome/fontawesome-free": "7.3.1"
+  }
+}

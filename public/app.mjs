@@ -1,0 +1,568 @@
+import { gridCells, moveButton, resizeGrid, upsertButton, removeButton } from './model.mjs';
+import { MODIFIERS, normalizeShortcut, toggleModifier } from './shortcuts.mjs';
+import { validateSvgDataUrl, catalogPage, validateIconCatalog } from './icons.mjs';
+import { toggleView, MICROPHONE_EXAMPLE } from './toggles.mjs';
+
+const $ = id => document.getElementById(id);
+const editor = location.pathname === '/editor';
+const deckOnly = location.pathname === '/deck';
+document.body.classList.toggle('deck-only', deckOnly);
+$('deck-view-link').hidden = editor;
+$('deck-fullscreen').hidden = !deckOnly;
+if (deckOnly) document.title = 'Deck · Tablet Deck';
+const storageKey = `tablet-deck-${editor ? 'editor' : 'device'}`;
+let token = ''; let config; let selection; let dirty = false; let online = false; let pending = false;
+let refreshing = false; let draggedId; let noticeTimer; let pairingBusy = false;
+let iconSvgDraft;
+let toggleStates = {}; let toggleWriting = false; let stateEpoch = 0; let legacyToggleDraft;
+let iconCatalog = []; let iconCatalogStatus = 'idle'; let iconPage = 0;
+const iconLookup = new Map();
+try { token = localStorage.getItem(storageKey) || ''; } catch { /* Private storage may be disabled. */ }
+const fragment = new URLSearchParams(location.hash.slice(1));
+if (fragment.has('token')) {
+  token = fragment.get('token');
+  try { localStorage.setItem(storageKey, token); } catch { /* Keep in memory. */ }
+  history.replaceState(null, '', location.pathname);
+}
+function uniqueId(prefix) {
+  // randomUUID requires a secure context; the initial LAN transport is HTTP.
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return prefix + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+function notify(message, error = false) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = message;
+  $('notice').classList.toggle('error', error);
+  $('notice').hidden = false;
+  if (!error) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 4500);
+}
+function connected(value) {
+  const wasOnline = online;
+  online = value;
+  if (!value) { toggleStates = {}; stateEpoch++; }
+  if (deckOnly && wasOnline && !value && config && token) notify('Disconnected. Reconnecting…', true);
+  if (deckOnly && value && !wasOnline && $('notice').textContent === 'Disconnected. Reconnecting…') $('notice').hidden = true;
+  $('connection').textContent = value ? 'Connected' : 'Disconnected';
+  $('connection').classList.toggle('online', value);
+  updateButtonStates();
+  $('save').disabled = !value || pending;
+}
+async function api(path, { method = 'GET', body } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), method === 'POST' || path === '/api/state' ? 20000 : 5000);
+  try {
+    const response = await fetch(path, {
+      method, signal: controller.signal, cache: 'no-store',
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        $('pair-panel').hidden = false; $('workspace').hidden = true;
+        connected(false);
+        if (response.status === 401) {
+          token = '';
+          try { localStorage.removeItem(storageKey); } catch { /* No stored credential. */ }
+          notify('This browser is no longer paired. Open a current link from the computer editor.', true);
+        }
+      }
+      throw new Error(result.error || 'Request failed.');
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof TypeError || error.name === 'AbortError') {
+      connected(false);
+      throw new Error(method === 'POST' ? 'Connection lost. The action may have run; check the computer before trying again.' : 'Computer unavailable. Keep the service running on the same Wi-Fi.');
+    }
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+function changed() {
+  dirty = true; toggleStates = {}; stateEpoch++;
+  $('save-state').textContent = 'Unsaved changes';
+  renderGrid();
+}
+function selectCell(x, y, button) {
+  selection = button ? structuredClone(button) : { id: uniqueId('b-'), actionId: uniqueId('a-'), x, y };
+  const action = button && config.actions.find(action => action.id === button.actionId);
+  $('cell-label').textContent = `Cell ${x + 1}, ${y + 1}`;
+  $('button-label').value = button?.label || '';
+  $('button-color').value = button?.color || '#59e1c5';
+  iconSvgDraft = button?.iconSvg;
+  updateIconPreview();
+  $('button-column').value = x + 1; $('button-row').value = y + 1;
+  $('action-type').value = action?.type || 'keys';
+  $('action-keys').value = action?.keys || 'ctrl+alt+t';
+  $('action-executable').value = action?.executable || '';
+  $('action-args').value = JSON.stringify(action?.args || []);
+  legacyToggleDraft = action?.target ? structuredClone(action) : undefined;
+  fillToggleCommands(action?.target ? MICROPHONE_EXAMPLE : action);
+  $('toggle-on-label').value = button?.onLabel || 'On'; $('toggle-off-label').value = button?.offLabel || 'Off';
+  $('toggle-legacy').hidden = !legacyToggleDraft;
+  $('apply').textContent = button ? 'Apply changes' : 'Add button';
+  $('delete').hidden = !button;
+  actionFields(); renderGrid();
+}
+function drawIcon(target, emoji, svg) {
+  target.textContent = emoji;
+  if (!svg) return;
+  try { validateSvgDataUrl(svg); } catch { return; }
+  // SVG stays in image context. Never use innerHTML or embed uploaded XML.
+  const image = document.createElement('img'); image.className = 'svg-icon'; image.alt = '';
+  image.draggable = false;
+  image.addEventListener('error', () => { target.textContent = emoji; }, { once: true });
+  image.src = svg; target.replaceChildren(image);
+}
+function updateIconPreview() {
+  const preview = $('icon-preview');
+  if (iconSvgDraft || selection?.icon) drawIcon(preview, selection?.icon || '✦', iconSvgDraft);
+  else preview.replaceChildren();
+  preview.setAttribute('aria-label', iconSvgDraft || selection?.icon ? 'Current icon preview' : 'Choose a Font Awesome icon');
+  preview.style.setProperty('--accent', $('button-color').value);
+  syncIconChoice();
+}
+function syncIconChoice() {
+  document.querySelectorAll('[data-icon-id]').forEach(button => {
+    const icon = iconLookup.get(button.dataset.iconId);
+    button.setAttribute('aria-pressed', String(icon?.data === iconSvgDraft));
+  });
+}
+function renderIconChoices() {
+  if (iconCatalogStatus !== 'ready') return;
+  const result = catalogPage(iconCatalog, $('icon-search').value, $('icon-style').value, iconPage);
+  iconPage = result.page;
+  $('icon-options').replaceChildren(); $('icon-options').scrollTop = 0;
+  for (const icon of result.icons) {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'icon-choice';
+    button.dataset.iconId = icon.id; button.dataset.iconStyle = icon.style;
+    button.title = `${icon.label} (${icon.style})`;
+    button.setAttribute('aria-label', `Use ${icon.label} (${icon.style}) icon`);
+    const image = document.createElement('span'); image.className = 'catalog-glyph'; image.setAttribute('aria-hidden', 'true');
+    drawIcon(image, '✦', icon.data);
+    const label = document.createElement('span'); label.textContent = icon.label;
+    const style = document.createElement('small'); style.className = 'catalog-style'; style.textContent = icon.style;
+    button.append(image, label, style);
+    button.addEventListener('click', () => {
+      if (!selection) return;
+      iconSvgDraft = icon.data;
+      updateIconPreview(); notify(`${icon.label} icon selected. Apply changes, then Save deck.`);
+    });
+    $('icon-options').append(button);
+  }
+  $('icon-count').textContent = `Showing ${result.start}–${result.end} of ${result.total} matches · ${iconCatalog.length} free icons`;
+  $('icon-empty').hidden = result.total > 0;
+  $('icon-pagination').hidden = result.pages <= 1;
+  $('icon-page').textContent = `Page ${result.page + 1} of ${result.pages}`;
+  $('icon-previous').disabled = result.page === 0;
+  $('icon-next').disabled = result.page + 1 >= result.pages;
+  syncIconChoice();
+}
+async function loadIconChoices() {
+  if (!editor || iconCatalogStatus === 'loading' || iconCatalogStatus === 'ready') return;
+  iconCatalogStatus = 'loading'; $('icon-count').textContent = 'Loading local Font Awesome icons…';
+  $('icon-retry').hidden = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch('/fontawesome/catalog.json', { signal: controller.signal });
+    if (!response.ok) throw new Error('Catalog unavailable.');
+    const catalog = validateIconCatalog(await response.json());
+    iconCatalog = catalog.icons; iconLookup.clear();
+    for (const icon of iconCatalog) iconLookup.set(icon.id, icon);
+    iconCatalogStatus = 'ready'; $('icon-version').textContent = `Font Awesome Free ${catalog.version}`;
+    renderIconChoices();
+  } catch {
+    iconCatalogStatus = 'error'; $('icon-count').textContent = 'Could not load the local icon catalog. Your current icon is unchanged.';
+    $('icon-retry').hidden = false;
+  } finally { clearTimeout(timer); }
+}
+$('icon-library').addEventListener('toggle', () => { if ($('icon-library').open) loadIconChoices(); });
+$('icon-retry').addEventListener('click', loadIconChoices);
+function resetIconPage() { iconPage = 0; renderIconChoices(); }
+$('icon-search').addEventListener('input', resetIconPage);
+$('icon-style').addEventListener('change', resetIconPage);
+$('icon-previous').addEventListener('click', () => { iconPage--; renderIconChoices(); });
+$('icon-next').addEventListener('click', () => { iconPage++; renderIconChoices(); });
+$('icon-search').addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+$('button-color').addEventListener('input', updateIconPreview);
+function actionFields() {
+  const type = $('action-type').value;
+  const keys = type === 'keys'; const command = type === 'command'; const toggle = type === 'toggle';
+  $('keys-fields').hidden = !keys; $('command-fields').hidden = !command; $('toggle-fields').hidden = !toggle;
+  $('action-keys').required = keys; $('action-executable').required = command;
+  $('action-args').required = command;
+  for (const part of ['state', 'first']) {
+    $(`toggle-${part}-executable`).required = toggle; $(`toggle-${part}-args`).required = toggle;
+  }
+  syncToggleMode(); updateShortcutPreview();
+}
+function fillToggleCommands(action) {
+  for (const [part, command] of [['state', action?.stateCommand], ['first', action?.commands?.[0]], ['off', action?.commands?.[1]]]) {
+    $(`toggle-${part}-executable`).value = command?.executable || '';
+    $(`toggle-${part}-args`).value = JSON.stringify(command?.args || []);
+  }
+}
+function syncToggleMode() {
+  const two = !!$('toggle-off-executable').value.trim();
+  $('toggle-first-title').textContent = two ? 'Turn on command' : 'Toggle command';
+  $('toggle-mode').textContent = two ? 'Two commands: first On, second Off.' : 'One command: toggle.';
+}
+for (const part of ['state', 'first', 'off']) for (const field of ['executable', 'args']) {
+  $(`toggle-${part}-${field}`).addEventListener('input', () => { legacyToggleDraft = undefined; $('toggle-legacy').hidden = true; syncToggleMode(); });
+}
+$('toggle-microphone-example').addEventListener('click', () => {
+  legacyToggleDraft = undefined; $('toggle-legacy').hidden = true; fillToggleCommands(MICROPHONE_EXAMPLE); syncToggleMode();
+  notify('Microphone example loaded as a draft. Apply changes, then Save deck.');
+});
+function readToggleCommand(part) {
+  const executable = $(`toggle-${part}-executable`).value.trim();
+  const args = JSON.parse($(`toggle-${part}-args`).value);
+  if (!executable) throw new Error('State and action executables are required.');
+  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error('Arguments must be a JSON array of strings.');
+  return { executable, args };
+}
+function updateShortcutPreview() {
+  let normalized = '';
+  try {
+    normalized = normalizeShortcut($('action-keys').value);
+    $('shortcut-preview').textContent = normalized;
+  } catch {
+    $('shortcut-preview').textContent = 'Enter a combination, for example $mod+ret.';
+  }
+  const parts = normalized.toLowerCase().split('+');
+  document.querySelectorAll('[data-modifier]').forEach(button => {
+    button.setAttribute('aria-pressed', String(parts.includes(button.dataset.modifier)));
+  });
+}
+for (const modifier of MODIFIERS) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.dataset.modifier = modifier.value;
+  button.textContent = modifier.label; button.title = modifier.description;
+  button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('click', () => {
+    try {
+      $('action-keys').value = toggleModifier($('action-keys').value, modifier.value);
+      updateShortcutPreview();
+    } catch (error) { notify(error.message, true); }
+  });
+  $('modifier-options').append(button);
+}
+$('action-keys').addEventListener('input', updateShortcutPreview);
+function isToggle(button) {
+  return button.control === 'toggle' || config?.actions?.find(action => action.id === button.actionId)?.type === 'toggle';
+}
+function updateButtonStates() {
+  if (!config) return;
+  for (const element of document.querySelectorAll('.deck-button')) {
+    const button = config.buttons.find(button => button.id === element.dataset.buttonId);
+    if (!button) continue;
+    if (!isToggle(button)) { if (!editor) element.disabled = !online || pending; continue; }
+    const state = toggleStates[button.id];
+    const view = toggleView(state, { online, busy: toggleWriting, onLabel: button.onLabel, offLabel: button.offLabel });
+    element.dataset.state = view.state;
+    element.setAttribute('aria-busy', String(toggleWriting));
+    const status = element.querySelector('.toggle-state');
+    status.textContent = editor && dirty && !state ? 'Save to connect' : view.label;
+    if (!editor) {
+      element.disabled = !online || pending || !view.known;
+      element.setAttribute('aria-label', `${button.label}: ${view.label}${view.known ? (view.on ? '. Activate to turn off.' : '. Activate to turn on.') : ''}`);
+      if (view.known) { element.setAttribute('role', 'switch'); element.setAttribute('aria-checked', String(view.on)); }
+      else { element.removeAttribute('role'); element.removeAttribute('aria-checked'); }
+    }
+    element.title = view.known ? `${button.label} — ${view.label}` : state?.error || view.label;
+  }
+  const selected = selection && toggleStates[selection.id];
+  const selectedButton = config.buttons.find(button => button.id === selection?.id);
+  const view = toggleView(selected, { online, busy: toggleWriting, onLabel: selectedButton?.onLabel, offLabel: selectedButton?.offLabel });
+  $('toggle-status').textContent = view.known ? `${selectedButton?.label || 'Toggle'} — ${view.label}` : selected?.error || (online ? 'Save deck to read toggle state.' : 'Computer disconnected.');
+}
+async function refreshToggleStates() {
+  if (!config?.buttons.some(isToggle) || toggleWriting || (editor && dirty)) return;
+  const epoch = stateEpoch;
+  const result = await api('/api/state');
+  // An earlier poll must not overwrite a newer activation result or reconnect.
+  if (epoch !== stateEpoch || toggleWriting || result.revision !== config.revision) return;
+  toggleStates = result.states;
+  updateButtonStates();
+}
+async function activate(button, element) {
+  if (!online || pending) return;
+  const toggle = isToggle(button); const state = toggleStates[button.id];
+  if (toggle && !toggleView(state, { online }).known) return;
+  const body = toggle ? { on: !state.on } : {};
+  const restoreFocus = toggle && document.activeElement === element;
+  if (toggle) { toggleWriting = true; toggleStates = { ...toggleStates }; delete toggleStates[button.id]; stateEpoch++; }
+  pending = true; connected(online);
+  const label = element.querySelector('.deck-label');
+  if (!toggle) label.textContent = 'Running…';
+  try {
+    const result = await api(`/api/activate/${encodeURIComponent(button.id)}`, { method: 'POST', body });
+    if (toggle) {
+      stateEpoch++;
+      toggleStates = { ...toggleStates, ...(result.states || { [button.id]: result.state }) };
+      notify(`${button.label} — ${toggleView(result.state, { onLabel: button.onLabel, offLabel: button.offLabel }).label}`);
+    } else notify(`${button.label} — done`);
+  } catch (error) { notify(error.message, true); }
+  finally {
+    toggleWriting = false; pending = false; label.textContent = button.label; connected(online);
+    // Disabling a busy switch blurs it. Restore only if the user did not focus something else.
+    if (restoreFocus && element.isConnected && !element.disabled && document.activeElement === document.body) element.focus({ preventScroll: true });
+  }
+}
+function renderGrid() {
+  if (!config) return;
+  // Each renderer consumes the same button model; action execution never depends on placement.
+  const renderers = { grid: renderGridLayout };
+  const renderer = renderers[config.layout.type];
+  if (!renderer) { notify('Unsupported layout. Update this client.', true); return; }
+  renderer();
+}
+function renderGridLayout() {
+  const deck = $('deck'); deck.replaceChildren();
+  deck.style.gridTemplateColumns = `repeat(${config.layout.columns}, minmax(${deckOnly ? '0' : '72px'}, 1fr))`;
+  deck.style.gridTemplateRows = deckOnly ? `repeat(${config.layout.rows}, minmax(0, 1fr))` : '';
+  for (const { x, y, button } of gridCells(config)) {
+    const cell = document.createElement('div'); cell.className = 'deck-cell';
+    cell.dataset.x = x; cell.dataset.y = y;
+    if (button) {
+      const element = document.createElement('button');
+      element.type = 'button'; element.className = 'deck-button';
+      element.dataset.buttonId = button.id;
+      element.classList.toggle('selected', editor && selection?.id === button.id);
+      element.style.setProperty('--accent', button.color);
+      element.setAttribute('aria-label', editor ? `Edit ${button.label}` : button.label);
+      const icon = document.createElement('span'); icon.className = 'deck-icon'; icon.setAttribute('aria-hidden', 'true');
+      drawIcon(icon, button.icon, button.iconSvg);
+      const label = document.createElement('span'); label.className = 'deck-label'; label.textContent = button.label;
+      element.append(icon, label);
+      if (isToggle(button)) {
+        element.classList.add('deck-toggle');
+        const track = document.createElement('span'); track.className = 'toggle-track'; track.setAttribute('aria-hidden', 'true');
+        const status = document.createElement('span'); status.className = 'toggle-state';
+        const meta = document.createElement('span'); meta.className = 'toggle-meta';
+        meta.append(track, status); element.append(meta);
+      }
+      element.addEventListener('click', () => editor ? selectCell(x, y, button) : activate(button, element));
+      if (editor) {
+        element.draggable = true;
+        element.addEventListener('dragstart', event => { draggedId = button.id; event.dataTransfer.setData('text/plain', button.id); event.dataTransfer.effectAllowed = 'move'; });
+        element.addEventListener('dragend', () => { draggedId = undefined; });
+      } else element.disabled = !online || pending;
+      cell.append(element);
+    } else if (editor) {
+      const empty = document.createElement('button'); empty.type = 'button'; empty.className = 'empty-cell';
+      empty.setAttribute('aria-label', `Add button at column ${x + 1}, row ${y + 1}`);
+      const plus = document.createElement('span'); plus.textContent = '+';
+      const hint = document.createElement('small'); hint.textContent = 'Add button';
+      empty.append(plus, hint); empty.addEventListener('click', () => selectCell(x, y)); cell.append(empty);
+    } else {
+      const empty = document.createElement('div'); empty.className = 'empty-cell static'; empty.setAttribute('aria-hidden', 'true'); cell.append(empty);
+    }
+    if (editor) {
+      cell.addEventListener('dragover', event => { if (draggedId) event.preventDefault(); });
+      cell.addEventListener('drop', event => {
+        event.preventDefault();
+        const id = event.dataTransfer.getData('text/plain');
+        if (!draggedId || id !== draggedId) return;
+        try {
+          config = moveButton(config, id, x, y); changed();
+          const moved = config.buttons.find(button => button.id === id); selectCell(x, y, moved);
+        } catch (error) { notify(error.message, true); }
+      });
+    }
+    deck.append(cell);
+  }
+  updateButtonStates();
+  $('deck-hint').textContent = editor ? 'Click a cell to edit · Drag buttons to move · Drop onto a button to swap' : config.buttons.length ? 'Made for the way you work.' : 'Your deck is ready. Add your first button in the computer editor.';
+}
+async function load() {
+  if (!token) { $('pair-panel').hidden = false; $('workspace').hidden = true; return; }
+  config = await api(editor ? '/api/config' : '/api/deck');
+  toggleStates = {}; stateEpoch++;
+  $('pair-panel').hidden = true; $('workspace').hidden = false;
+  connected(true); renderGrid();
+  if (editor) {
+    dirty = false; $('save-state').textContent = 'All changes saved';
+    $('columns').value = config.layout.columns; $('rows').value = config.layout.rows;
+    const first = config.buttons[0]; selectCell(first?.x || 0, first?.y || 0, first);
+    await refreshPairing();
+  }
+  await refreshToggleStates();
+}
+async function refreshPairing() {
+  const pairing = await api('/api/pairing');
+  $('pairing-links').replaceChildren();
+  for (const device of pairing.devices) {
+    const section = document.createElement('section'); section.className = 'paired-device';
+    section.dataset.deviceName = device.name;
+    const heading = document.createElement('strong'); heading.textContent = device.name; section.append(heading);
+    for (const url of device.urls) {
+      const link = document.createElement('a'); link.className = 'pairing-link'; link.href = url; link.textContent = url;
+      link.target = '_blank'; link.rel = 'noopener noreferrer'; section.append(link);
+    }
+    if (!device.urls.length) {
+      const hint = document.createElement('p'); hint.textContent = 'No LAN address detected. Check the computer’s Wi-Fi.'; section.append(hint);
+    }
+    const preview = document.createElement('a'); preview.href = device.localUrl; preview.textContent = 'Preview ↗';
+    preview.target = '_blank'; preview.rel = 'noopener noreferrer'; preview.dataset.preview = ''; section.append(preview);
+    const revoke = document.createElement('button'); revoke.type = 'button'; revoke.className = 'danger';
+    revoke.dataset.revoke = ''; revoke.textContent = 'Revoke device'; revoke.disabled = pairingBusy;
+    revoke.addEventListener('click', async () => {
+      if (pairingBusy || !confirm(`Revoke ${device.name}? Every browser using its link will lose access.`)) return;
+      pairingBusy = true; setPairingBusy(true);
+      try {
+        await api(`/api/pairing/${encodeURIComponent(device.id)}`, { method: 'DELETE', body: {} });
+        await refreshPairing(); notify(`${device.name} revoked.`);
+      } catch (error) { notify(error.message, true); }
+      finally { pairingBusy = false; setPairingBusy(false); }
+    });
+    section.append(revoke); $('pairing-links').append(section);
+  }
+  if (!pairing.devices.length) $('pairing-links').textContent = 'No paired devices. Add one below.';
+  $('preview-link').hidden = !pairing.localUrl;
+  if (pairing.localUrl) $('preview-link').href = pairing.localUrl;
+}
+function setPairingBusy(value) {
+  document.querySelectorAll('.pairing-details button').forEach(button => { button.disabled = value; });
+}
+$('device-form').addEventListener('submit', async event => {
+  event.preventDefault(); if (pairingBusy) return;
+  pairingBusy = true; setPairingBusy(true);
+  try {
+    await api('/api/pairing', { method: 'POST', body: { name: $('device-name').value.trim() } });
+    $('device-name').value = ''; await refreshPairing(); notify('Device added. Open its link on your tablet.');
+  } catch (error) { notify(error.message, true); }
+  finally { pairingBusy = false; setPairingBusy(false); }
+});
+$('pair-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const value = $('pair-link').value.trim();
+  try { token = new URLSearchParams(new URL(value).hash.slice(1)).get('token') || ''; }
+  catch { token = value; }
+  if (!/^[a-f0-9]{64}$/.test(token)) { notify('Paste the full pairing link or its 64-character token.', true); return; }
+  try { localStorage.setItem(storageKey, token); } catch { /* Memory-only pairing. */ }
+  $('pair-link').value = '';
+  try { await load(); $('notice').hidden = true; } catch (error) { notify(error.message, true); }
+});
+$('forget').addEventListener('click', () => {
+  try { localStorage.removeItem(storageKey); } catch { /* Nothing to clear. */ }
+  token = ''; connected(false); $('workspace').hidden = true; $('pair-panel').hidden = false;
+});
+// The floating control is independent of the existing toolbar fullscreen button.
+const floatingFullscreen = $('deck-fullscreen');
+function syncFloatingFullscreen() {
+  const active = !!document.fullscreenElement;
+  const label = active ? 'Exit fullscreen' : 'Enter fullscreen';
+  floatingFullscreen.setAttribute('aria-pressed', String(active));
+  floatingFullscreen.setAttribute('aria-label', label);
+  floatingFullscreen.title = label;
+}
+floatingFullscreen.addEventListener('click', async () => {
+  floatingFullscreen.disabled = true;
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+    else notify('Full screen is not available in this browser.', true);
+  } catch { notify('Full screen is not available in this browser.', true); }
+  finally { floatingFullscreen.disabled = false; syncFloatingFullscreen(); }
+});
+document.addEventListener('fullscreenchange', syncFloatingFullscreen);
+syncFloatingFullscreen();
+$('fullscreen').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+    else notify('Full screen is not available in this browser.', true);
+  } catch { notify('Full screen is not available in this browser.', true); }
+});
+$('action-type').addEventListener('change', actionFields);
+$('button-form').addEventListener('submit', event => {
+  event.preventDefault(); if (!selection || !config) return;
+  try {
+    const x = Number($('button-column').value) - 1; const y = Number($('button-row').value) - 1;
+    if (x < 0 || y < 0 || x >= config.layout.columns || y >= config.layout.rows || !Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Choose a position inside the grid.');
+    const occupied = config.buttons.find(button => button.x === x && button.y === y && button.id !== selection.id);
+    if (occupied) throw new Error('That cell is occupied. Drag buttons to swap their positions.');
+    if (!iconSvgDraft && !config.buttons.some(button => button.id === selection.id)) throw new Error('Choose a Font Awesome icon before adding the button.');
+    // Keep legacy fallback metadata without exposing a manual icon input.
+    const button = { ...selection, x, y, label: $('button-label').value.trim(), icon: selection.icon || '✦', color: $('button-color').value };
+    if (!button.label) throw new Error('Label is required.');
+    if (iconSvgDraft) button.iconSvg = iconSvgDraft; else delete button.iconSvg;
+    const action = { id: button.actionId, type: $('action-type').value };
+    if (action.type === 'keys') {
+      action.keys = normalizeShortcut($('action-keys').value);
+    } else if (action.type === 'toggle') {
+      if (legacyToggleDraft) Object.assign(action, legacyToggleDraft);
+      else {
+        action.stateCommand = readToggleCommand('state'); action.commands = [readToggleCommand('first')];
+        if ($('toggle-off-executable').value.trim()) action.commands.push(readToggleCommand('off'));
+        else if ($('toggle-off-args').value.trim() !== '[]') {
+          const unused = JSON.parse($('toggle-off-args').value);
+          if (!Array.isArray(unused) || unused.length) throw new Error('Provide an Off executable or clear its arguments.');
+        }
+      }
+      button.onLabel = $('toggle-on-label').value.trim() || 'On'; button.offLabel = $('toggle-off-label').value.trim() || 'Off';
+    } else {
+      delete button.onLabel; delete button.offLabel;
+      action.executable = $('action-executable').value.trim();
+      action.args = JSON.parse($('action-args').value);
+      if (!Array.isArray(action.args) || action.args.some(arg => typeof arg !== 'string')) throw new Error('Arguments must be a JSON array of strings.');
+    }
+    config = upsertButton(config, button, action); changed(); selectCell(x, y, button);
+    notify('Button updated. Save deck to send changes to your tablet.');
+  } catch (error) { notify(error instanceof SyntaxError ? 'Arguments must be valid JSON, for example ["https://example.com"].' : error.message, true); }
+});
+$('delete').addEventListener('click', () => {
+  if (!selection || !config) return;
+  const { x, y } = selection; config = removeButton(config, selection.id); changed(); selectCell(x, y);
+});
+$('resize').addEventListener('click', () => {
+  if (!config) return;
+  try {
+    config = resizeGrid(config, Number($('columns').value), Number($('rows').value));
+    changed(); const first = config.buttons[0]; selectCell(first?.x || 0, first?.y || 0, first);
+  } catch (error) { notify(error.message, true); }
+});
+$('save').addEventListener('click', async () => {
+  if (!config || pending) return;
+  pending = true; $('save').disabled = true;
+  const draft = config;
+  try {
+    const saved = await api('/api/config', { method: 'PUT', body: draft });
+    // Preserve edits made while the save was in flight.
+    if (config === draft) { config = saved; dirty = false; $('save-state').textContent = 'All changes saved'; }
+    else { config.revision = saved.revision; dirty = true; }
+    connected(true); notify('Deck saved. Your tablet will update automatically.');
+  } catch (error) { notify(error.message, true); }
+  finally { pending = false; connected(online); }
+});
+$('reload').addEventListener('click', async () => {
+  if (dirty && !confirm('Discard unsaved changes and reload the saved deck?')) return;
+  try { await load(); } catch (error) { notify(error.message, true); }
+});
+window.addEventListener('beforeunload', event => { if (editor && dirty) { event.preventDefault(); event.returnValue = ''; } });
+if (editor) {
+  document.title = 'Editor · Tablet Deck';
+  $('mode-label').textContent = 'YOUR DESKTOP WORKSPACE'; $('page-title').textContent = 'A place for every action.';
+  $('page-description').textContent = 'Build your deck here. Keep your flow over there.';
+  $('editor-actions').hidden = false; $('editor-toolbar').hidden = false; $('inspector').hidden = false;
+  $('content-layout').classList.add('editing'); actionFields();
+}
+try { await load(); } catch (error) { notify(error.message, true); }
+setInterval(async () => {
+  if (!token || refreshing || document.hidden) return;
+  refreshing = true;
+  try {
+    if (!pending) {
+      const latest = await api(editor ? '/api/config' : '/api/deck');
+      connected(true);
+      if (!editor && latest.revision !== config?.revision) {
+        config = latest; toggleStates = {}; stateEpoch++;
+        $('pair-panel').hidden = true; $('workspace').hidden = false; renderGrid();
+      }
+    }
+    await refreshToggleStates();
+  } catch { connected(false); }
+  finally { refreshing = false; }
+}, 2000);

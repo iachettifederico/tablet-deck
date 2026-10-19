@@ -1,0 +1,486 @@
+// Real Firefox WebDriver BiDi smoke test, without browser automation dependencies.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createDeckServer, makeToken } from '../src/server.mjs';
+import { fakeWpctl } from '../test/helpers/fake-wpctl.mjs';
+import { fakeToggle } from '../test/helpers/fake-toggle.mjs';
+import { MICROPHONE_EXAMPLE } from '../public/toggles.mjs';
+
+const scratch = await mkdtemp(join(process.cwd(), '.browser-'));
+const adminToken = makeToken(); const deviceToken = makeToken();
+const audio = await fakeWpctl(join(scratch, 'audio'));
+const light = await fakeToggle(join(scratch, 'light'));
+let server = await createDeckServer({ dataDir: join(scratch, 'data'), adminToken, deviceToken, commandEnv: audio.env });
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+let svgExternalRequests = 0; let catalogRequests = 0;
+server.on('request', request => {
+  if (request.url.startsWith('/svg-probe')) svgExternalRequests++;
+  if (request.url === '/fontawesome/catalog.json') catalogRequests++;
+});
+await mkdir(join(scratch, 'profile'));
+const browser = spawn('firefox', ['--headless', '--no-remote', '--profile', join(scratch, 'profile'), '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] });
+let socket;
+const globalTimeout = setTimeout(() => { console.error('FAIL: browser smoke exceeded 90 seconds.'); browser.kill('SIGKILL'); process.exitCode = 1; }, 90000);
+try {
+  const endpoint = await new Promise((resolve, reject) => {
+    let output = '';
+    const timeout = setTimeout(() => reject(new Error('Firefox did not expose WebDriver BiDi within 15 seconds.')), 15000);
+    const handle = data => {
+      output += data.toString();
+      const match = output.match(/WebDriver BiDi listening on (ws:\/\/[^\s]+)/);
+      if (match) { clearTimeout(timeout); resolve(match[1].replace(/\/$/, '') + '/session'); }
+    };
+    browser.stdout.on('data', handle); browser.stderr.on('data', handle);
+    browser.once('error', error => { clearTimeout(timeout); reject(error); });
+    browser.once('exit', code => { clearTimeout(timeout); reject(new Error(`Firefox exited before startup (${code}): ${output.slice(-1500)}`)); });
+  });
+  socket = new WebSocket(endpoint);
+  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
+  let sequence = 0; const requests = new Map(); const errors = [];
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    if (message.method === 'log.entryAdded' && message.params.level === 'error') errors.push(message.params.text);
+    const request = requests.get(message.id);
+    if (request) { requests.delete(message.id); clearTimeout(request.timeout); message.type === 'error' ? request.reject(new Error(JSON.stringify(message))) : request.resolve(message.result); }
+  });
+  const command = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    const timeout = setTimeout(() => { requests.delete(id); reject(new Error(`Timed out: ${method}`)); }, 15000);
+    requests.set(id, { resolve, reject, timeout }); socket.send(JSON.stringify({ id, method, params }));
+  });
+  await command('session.new', { capabilities: {} });
+  await command('session.subscribe', { events: ['log.entryAdded'] });
+  const { context: editor } = await command('browsingContext.create', { type: 'tab' });
+  const evaluate = async (context, expression) => {
+    const result = await command('script.evaluate', { expression, target: { context }, awaitPromise: true });
+    if (result.type === 'exception') throw new Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  };
+  const wait = (context, condition) => evaluate(context, `new Promise((resolve, reject) => {
+    if (${condition}) { resolve(true); return; }
+    const observer = new MutationObserver(() => { if (${condition}) { observer.disconnect(); clearTimeout(timeout); resolve(true); } });
+    const timeout = setTimeout(() => { observer.disconnect(); reject(new Error('UI condition timed out')); }, 7000);
+    observer.observe(document.body, {subtree:true,childList:true,attributes:true,characterData:true});
+  })`);
+  const chooseIcon = async (context, name) => {
+    await evaluate(context, "document.getElementById('icon-library').open = true");
+    await wait(context, `document.querySelector('[data-icon-id]') !== null`);
+    await evaluate(context, `document.getElementById('icon-style').value = 'solid'; document.getElementById('icon-style').dispatchEvent(new Event('change')); document.getElementById('icon-search').value = ${JSON.stringify(name)}; document.getElementById('icon-search').dispatchEvent(new Event('input')); document.querySelector('[data-icon-id="fa-solid-${name}"]').click(); document.getElementById('icon-library').open = false`);
+    await wait(context, `document.querySelector('#icon-preview img')?.naturalWidth > 0`);
+  };
+  await command('browsingContext.setViewport', { context: editor, viewport: { width: 1280, height: 1000 } });
+  await command('browsingContext.navigate', { context: editor, url: `${base}/editor#token=${adminToken}`, wait: 'complete' });
+  await wait(editor, `document.getElementById('connection').textContent === 'Connected'`);
+  await command('browsingContext.setViewport', { context: editor, viewport: { width: 1920, height: 1080 } });
+  const editorLayout = JSON.parse(await evaluate(editor, `JSON.stringify((() => {
+    const viewport = document.documentElement.clientWidth;
+    const main = document.querySelector('main').getBoundingClientRect();
+    const inspector = document.getElementById('inspector').getBoundingClientRect();
+    return { fullWidth: Math.abs(main.width - viewport) <= 1,
+      widerPanel: inspector.width >= 420 && inspector.width <= 601,
+      alignedChrome: ['.topbar','footer'].every(selector => Math.abs(document.querySelector(selector).getBoundingClientRect().width - viewport) <= 1),
+      contained: inspector.right <= viewport && document.documentElement.scrollWidth <= viewport };
+  })())`));
+  console.log('OBSERVED: desktop editor layout ' + JSON.stringify(editorLayout));
+  assert.deepEqual(editorLayout, { fullWidth: true, widerPanel: true, alignedChrome: true, contained: true });
+  await evaluate(editor, "document.getElementById('action-type').value='toggle';document.getElementById('action-type').dispatchEvent(new Event('change'))");
+  await mkdir('artifacts', { recursive: true });
+  const wideEditorScreenshot = await command('browsingContext.captureScreenshot', { context: editor });
+  await writeFile('artifacts/editor-wide.png', Buffer.from(wideEditorScreenshot.data, 'base64'));
+  for (const width of [900, 390]) {
+    await command('browsingContext.setViewport', { context: editor, viewport: { width, height: 1000 } });
+    assert.equal(await evaluate(editor, `(() => {
+      const main = document.querySelector('main');
+      const layout = document.getElementById('content-layout');
+      const inspector = document.getElementById('inspector').getBoundingClientRect();
+      const deck = document.querySelector('.deck-panel').getBoundingClientRect();
+      const inner = layout.getBoundingClientRect();
+      return inspector.top >= deck.bottom && Math.abs(inspector.width-inner.width) <= 1
+        && main.getBoundingClientRect().width <= document.documentElement.clientWidth
+        && document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+    })()`), true, `editor stacks its full-width inspector without page overflow at ${width}px`);
+  }
+  await command('browsingContext.setViewport', { context: editor, viewport: { width: 1280, height: 1000 } });
+  assert.equal(await evaluate(editor, "document.getElementById('inspector').getBoundingClientRect().width >= 420"), true);
+  await evaluate(editor, "document.getElementById('action-type').value='keys';document.getElementById('action-type').dispatchEvent(new Event('change'))");
+  console.log('PASS: full-width desktop editor, wider details panel, and responsive stacked editor.');
+  assert.equal(await evaluate(editor, "document.querySelectorAll('.empty-cell').length"), 12);
+  assert.equal(await evaluate(editor, "document.querySelectorAll('#svg-upload, #button-icon, #remove-svg').length"),0,'only Font Awesome icon controls remain');
+  assert.equal(catalogRequests,0,'catalog remains lazy before first choice');
+  assert.equal(await evaluate(editor, "JSON.stringify(Array.from(document.querySelectorAll('[data-modifier]'), button => button.dataset.modifier))"), JSON.stringify(['super', 'ctrl', 'alt', 'shift']));
+  await evaluate(editor, "document.getElementById('action-keys').value = '$mod+ret'; document.getElementById('action-keys').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate(editor, "document.getElementById('shortcut-preview').textContent"), 'super+Return');
+  assert.equal(await evaluate(editor, "document.querySelector('[data-modifier=super]').getAttribute('aria-pressed')"), 'true');
+  for (const modifier of ['ctrl', 'alt', 'shift']) {
+    await evaluate(editor, `document.querySelector('[data-modifier=${modifier}]').click()`);
+    assert.equal(await evaluate(editor, `document.querySelector('[data-modifier=${modifier}]').getAttribute('aria-pressed')`), 'true');
+  }
+  assert.equal(await evaluate(editor, "document.getElementById('shortcut-preview').textContent"), 'super+ctrl+alt+shift+Return');
+  for (const modifier of ['ctrl', 'alt', 'shift', 'super']) await evaluate(editor, `document.querySelector('[data-modifier=${modifier}]').click()`);
+  assert.equal(await evaluate(editor, "document.getElementById('shortcut-preview').textContent"), 'Return');
+  await evaluate(editor, "document.getElementById('button-label').value = 'Terminal'; document.getElementById('button-form').requestSubmit()");
+  assert.equal(await evaluate(editor, "document.getElementById('notice').textContent"),'Choose a Font Awesome icon before adding the button.');
+  assert.equal(await evaluate(editor, "document.querySelectorAll('.deck-button').length"),0);
+  await chooseIcon(editor,'keyboard');
+  await evaluate(editor, "document.getElementById('button-label').value = 'Terminal'; document.getElementById('action-keys').value = '$mod+ret'; document.getElementById('action-keys').dispatchEvent(new Event('input')); document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  await command('browsingContext.reload', { context: editor, wait: 'complete' });
+  await wait(editor, `document.getElementById('connection').textContent === 'Connected'`);
+  assert.equal(await evaluate(editor, "document.getElementById('action-keys').value"), 'super+Return');
+  assert.equal(await evaluate(editor, "document.querySelector('[data-modifier=super]').getAttribute('aria-pressed')"), 'true');
+  await evaluate(editor, "document.getElementById('delete').click(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  assert.equal(await evaluate(editor, "document.querySelectorAll('.empty-cell').length"), 12);
+  console.log('PASS: modifier controls toggle, aliases preview canonically, and shortcuts survive save/reload.');
+  await chooseIcon(editor,'play');
+  const marker = join(scratch, 'activated.txt');
+  const args = ['-e', 'require("node:fs").writeFileSync(process.argv[1], "activated")', marker];
+  await evaluate(editor, `(() => {
+    document.getElementById('button-label').value = 'Smoke action';
+    document.getElementById('button-column').value = '3';
+    document.getElementById('button-row').value = '2';
+    const type = document.getElementById('action-type'); type.value = 'command'; type.dispatchEvent(new Event('change'));
+    document.getElementById('action-executable').value = ${JSON.stringify(process.execPath)};
+    document.getElementById('action-args').value = ${JSON.stringify(JSON.stringify(args))};
+    document.getElementById('button-form').requestSubmit();
+  })()`);
+  assert.equal(await evaluate(editor, "document.querySelector('.deck-button').closest('.deck-cell').dataset.x"), '2');
+  assert.equal(await evaluate(editor, "document.querySelector('.deck-button').closest('.deck-cell').dataset.y"), '1');
+  await evaluate(editor, `(() => {
+    const source = document.querySelector('.deck-button'); const transfer = new DataTransfer();
+    source.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer: transfer}));
+    document.querySelector('.deck-cell[data-x="0"][data-y="0"]').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer: transfer}));
+  })()`);
+  assert.equal(await evaluate(editor, "document.querySelector('.deck-button').closest('.deck-cell').dataset.x"), '0');
+  await evaluate(editor, "document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  console.log('PASS: desktop create, position, drag-and-drop, and save.');
+  assert.equal(await evaluate(editor, "!!document.getElementById('icon-style')"), true, 'Font Awesome style filters exist');
+  const pickerRequests = catalogRequests;
+  const appliedIcon = await evaluate(editor, "document.querySelector('.deck-button img').src");
+  await evaluate(editor, "document.getElementById('icon-library').open = true; document.getElementById('icon-style').value = 'all'; document.getElementById('icon-style').dispatchEvent(new Event('change')); document.getElementById('icon-search').value = ''; document.getElementById('icon-search').dispatchEvent(new Event('input'))");
+  await wait(editor, `document.querySelectorAll('[data-icon-id]').length === 60`);
+  assert.match(await evaluate(editor, "document.getElementById('icon-count').textContent"), /2163/);
+  assert.equal(catalogRequests, pickerRequests);
+  const firstIcon = await evaluate(editor, "document.querySelector('[data-icon-id]').dataset.iconId");
+  await evaluate(editor, "document.getElementById('icon-next').click()");
+  assert.notEqual(await evaluate(editor, "document.querySelector('[data-icon-id]').dataset.iconId"), firstIcon);
+  await evaluate(editor, "document.getElementById('icon-previous').click()");
+  assert.equal(await evaluate(editor, "document.querySelector('[data-icon-id]').dataset.iconId"), firstIcon);
+  await evaluate(editor, "document.getElementById('icon-style').value = 'brands'; document.getElementById('icon-style').dispatchEvent(new Event('change')); document.getElementById('icon-search').value = 'github'; document.getElementById('icon-search').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate(editor, "!!document.querySelector('[data-icon-id=fa-brands-github]')"), true);
+  assert.equal(await evaluate(editor, "Array.from(document.querySelectorAll('[data-icon-id]')).every(button => button.dataset.iconStyle === 'brands')"), true);
+  await evaluate(editor, "document.getElementById('icon-style').value = 'regular'; document.getElementById('icon-style').dispatchEvent(new Event('change')); document.getElementById('icon-search').value = 'heart'; document.getElementById('icon-search').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate(editor, "!!document.querySelector('[data-icon-id=fa-regular-heart]')"), true);
+  await evaluate(editor, "document.getElementById('icon-style').value = 'all'; document.getElementById('icon-style').dispatchEvent(new Event('change')); document.getElementById('icon-search').value = 'no-such-icon'; document.getElementById('icon-search').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate(editor, "document.getElementById('icon-empty').hidden"), false);
+  assert.equal(await evaluate(editor, "document.querySelectorAll('[data-icon-id]').length"), 0);
+  await evaluate(editor, "document.getElementById('icon-search').value = '  MUSIC '; document.getElementById('icon-search').dispatchEvent(new Event('input')); document.querySelector('[data-icon-id=fa-solid-music]').click()");
+  await wait(editor, `document.querySelector('#icon-preview img')?.naturalWidth > 0`);
+  assert.equal(await evaluate(editor, "document.querySelector('[data-icon-id=fa-solid-music]').getAttribute('aria-pressed')"), 'true');
+  assert.equal(await evaluate(editor, "document.querySelector('.deck-button img').src"), appliedIcon, 'catalog selection is only a draft');
+  assert.equal(await evaluate(editor, "document.getElementById('save-state').textContent"), 'All changes saved');
+  await evaluate(editor, "document.getElementById('icon-search').value = ''; document.getElementById('icon-search').dispatchEvent(new Event('input')); document.querySelector('.deck-button').click(); document.getElementById('icon-library').open = false");
+  assert.equal(await evaluate(editor, "document.querySelectorAll('[data-icon-id]').length"), 60);
+  assert.equal(await evaluate(editor, "document.querySelector('#icon-preview img').src"),appliedIcon);
+  assert.equal(catalogRequests, pickerRequests, 'filters and pages use the loaded local catalog');
+  console.log('PASS: Font Awesome catalog loads lazily, pages/styles/search work, and selection stays a draft.');
+  const hostileSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" onload="parent.__svgExecuted=true"><script>parent.__svgExecuted=true;fetch('${base}/svg-probe?script')</script><image href="${base}/svg-probe?image" width="64" height="64"/><path fill="#59e1c5" d="M8 8h48v48H8z"/></svg>`;
+  const legacyData = 'data:image/svg+xml;base64,' + Buffer.from(hostileSvg).toString('base64');
+  const readSaved = async () => {
+    const response = await fetch(base + '/api/config', {headers:{Authorization:`Bearer ${adminToken}`}});
+    assert.equal(response.status,200); return response.json();
+  };
+  const legacyConfig = await readSaved();
+  const actionId = legacyConfig.buttons[0].actionId;
+  legacyConfig.buttons.push(
+    {id:'legacy-emoji',label:'Legacy emoji',icon:'♫',color:'#59e1c5',x:3,y:2,actionId},
+    {id:'legacy-svg',label:'Legacy SVG',icon:'▶',iconSvg:legacyData,color:'#59e1c5',x:2,y:2,actionId}
+  );
+  const seeded = await fetch(base + '/api/config', {method:'PUT',headers:{Authorization:`Bearer ${adminToken}`,'Content-Type':'application/json'},body:JSON.stringify(legacyConfig)});
+  assert.equal(seeded.status,200); await seeded.arrayBuffer();
+  await command('browsingContext.reload', { context: editor, wait: 'complete' });
+  await wait(editor, `document.querySelector('[data-button-id="legacy-svg"] img')?.naturalWidth > 0`);
+  const beforeLegacyEdit = await readSaved();
+  await evaluate(editor, `document.querySelector('[data-button-id="legacy-emoji"]').click()`);
+  assert.equal(await evaluate(editor, "document.getElementById('icon-preview').textContent"),'♫');
+  await evaluate(editor, "document.getElementById('button-label').value = 'Legacy renamed'; document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  const afterLegacyEdit = await readSaved();
+  assert.deepEqual(afterLegacyEdit.buttons.find(b=>b.id==='legacy-emoji'), {...beforeLegacyEdit.buttons.find(b=>b.id==='legacy-emoji'),label:'Legacy renamed'});
+  assert.deepEqual(afterLegacyEdit.buttons.find(b=>b.id==='legacy-svg'), beforeLegacyEdit.buttons.find(b=>b.id==='legacy-svg'));
+  assert.deepEqual(afterLegacyEdit.actions,beforeLegacyEdit.actions);
+  await evaluate(editor, `document.querySelector('[data-button-id="legacy-svg"]').click()`);
+  await wait(editor, `document.querySelector('#icon-preview img')?.naturalWidth > 0`);
+  assert.equal(await evaluate(editor, "document.querySelector('#icon-preview img').src"),legacyData);
+  assert.equal(await evaluate(editor, "window.__svgExecuted === true || !!document.querySelector('.deck-button svg')"),false);
+  await evaluate(editor, "document.querySelector('.deck-button').click()");
+  console.log('PASS: legacy emoji/SVG buttons still render and label edits preserve their icons/actions without custom input controls.');
+  const { context: tablet } = await command('browsingContext.create', { type: 'tab' });
+  await command('browsingContext.setViewport', { context: tablet, viewport: { width: 800, height: 600 } });
+  await command('browsingContext.navigate', { context: tablet, url: `${base}/#token=${deviceToken}`, wait: 'complete' });
+  await wait(tablet, `document.querySelector('.deck-label')?.textContent === 'Smoke action'`);
+  await wait(tablet, `document.querySelector('.deck-button img')?.naturalWidth > 0`);
+  assert.equal(await evaluate(tablet, "window.__svgExecuted === true || !!document.querySelector('.deck-button svg')"), false);
+  const landingBounds = await evaluate(tablet, "JSON.stringify({ bottom: document.getElementById('deck').getBoundingClientRect().bottom, viewport: innerHeight })");
+  console.log('OBSERVED: original tablet landing grid bounds ' + landingBounds);
+  await evaluate(tablet, "document.querySelector('.deck-button').click()");
+  await wait(tablet, `document.getElementById('notice').textContent === 'Smoke action — done'`);
+  assert.equal(await readFile(marker, 'utf8'), 'activated');
+  assert.equal(await evaluate(tablet, "document.getElementById('inspector').hidden"), true);
+  console.log('PASS: tablet loads saved grid and executes the configured command.');
+  // Firefox throttles background tabs; activate the editor only while saving.
+  await command('browsingContext.activate', { context: editor });
+  await evaluate(editor, "document.getElementById('button-label').value = 'Updated live'; document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  await command('browsingContext.activate', { context: tablet });
+  await wait(tablet, `document.querySelector('.deck-label')?.textContent === 'Updated live'`);
+  console.log('PASS: desktop edits update the tablet without reloading.');
+  await command('browsingContext.activate', { context: editor });
+  assert.equal(await evaluate(editor, "document.querySelectorAll('.paired-device').length"), 1);
+  await evaluate(editor, "document.querySelector('.pairing-details').open = true; document.getElementById('device-name').value = 'Extra tablet'; document.getElementById('device-form').requestSubmit()");
+  await wait(editor, `document.querySelectorAll('.paired-device').length === 2`);
+  const extraUrl = await evaluate(editor, "Array.from(document.querySelectorAll('.paired-device')).find(item => item.dataset.deviceName === 'Extra tablet').querySelector('[data-preview]').href");
+  const extraToken = new URLSearchParams(new URL(extraUrl).hash.slice(1)).get('token');
+  const { context: extra } = await command('browsingContext.create', { type: 'tab' });
+  // Distinct physical tablets do not share localStorage. Use a separate origin here.
+  const isolatedExtraUrl = extraUrl.replace('127.0.0.1', 'localhost');
+  await command('browsingContext.navigate', { context: extra, url: isolatedExtraUrl, wait: 'complete' });
+  await wait(extra, `document.getElementById('connection').textContent === 'Connected'`);
+  await command('browsingContext.activate', { context: editor });
+  await evaluate(editor, "window.confirm = () => true; Array.from(document.querySelectorAll('.paired-device')).find(item => item.dataset.deviceName === 'Extra tablet').querySelector('[data-revoke]').click()");
+  await wait(editor, `document.querySelectorAll('.paired-device').length === 1`);
+  await command('browsingContext.activate', { context: extra });
+  await wait(extra, `!document.getElementById('pair-panel').hidden`);
+  assert.equal(await evaluate(extra, "document.getElementById('workspace').hidden"), true);
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  server = await createDeckServer({ dataDir: join(scratch, 'data'), commandEnv: audio.env });
+  await new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
+  for (const [credential, expected] of [[adminToken, 200], [deviceToken, 200], [extraToken, 401]]) {
+    const response = await fetch(`${base}/api/deck`, { headers: { Authorization: `Bearer ${credential}` } });
+    assert.equal(response.status, expected); await response.arrayBuffer();
+  }
+  await command('browsingContext.navigate', { context: tablet, url: base, wait: 'complete' });
+  await wait(tablet, `document.getElementById('connection').textContent === 'Connected'`);
+  assert.equal(await evaluate(tablet, "document.querySelector('.deck-label').textContent"), 'Updated live');
+  console.log('PASS: named-device add/revoke UI, revoked client lockout, and stable pairing after restart.');
+  await mkdir('artifacts', { recursive: true });
+  for (const [name, context] of [['editor', editor], ['tablet', tablet]]) {
+    const screenshot = await command('browsingContext.captureScreenshot', { context });
+    await writeFile(`artifacts/${name}.png`, Buffer.from(screenshot.data, 'base64'));
+  }
+  await command('browsingContext.navigate', { context: tablet, url: `${base}/deck`, wait: 'complete' });
+  assert.equal(await evaluate(tablet, "!!document.getElementById('deck')"), true, 'dedicated deck route exists');
+  await wait(tablet, `document.getElementById('connection').textContent === 'Connected'`);
+  for (const viewport of [{ width: 800, height: 600 }, { width: 600, height: 800 }, { width: 390, height: 844 }]) {
+    await command('browsingContext.setViewport', { context: tablet, viewport });
+    assert.equal(await evaluate(tablet, `(() => {
+      const visible = selector => Array.from(document.querySelectorAll(selector)).some(el => el.getClientRects().length > 0);
+      const grid = document.getElementById('deck').getBoundingClientRect();
+      const main = document.querySelector('main');
+      return !visible('.topbar, footer, .section-heading, .toolbar, .deck-hint, #inspector')
+        && grid.top >= 0 && grid.top <= 16 && grid.bottom <= innerHeight && grid.right <= innerWidth
+        && document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight
+        && main.scrollHeight <= main.clientHeight;
+    })()`), true, `deck only fits ${viewport.width}x${viewport.height} without scrolling`);
+  }
+  assert.equal(await evaluate(tablet, "!!document.getElementById('deck-fullscreen')"), true, 'floating fullscreen toggle exists');
+  assert.equal(await evaluate(tablet, "document.getElementById('deck-fullscreen').hidden"), false);
+  const pointerClick = async (context, selector) => {
+    const center = JSON.parse(await evaluate(context, `JSON.stringify((() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x: Math.floor(r.x + r.width/2), y: Math.floor(r.y + r.height/2)}; })())`));
+    await command('input.performActions', { context, actions: [{ type: 'pointer', id: 'fullscreen-pointer', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', ...center, duration: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+  };
+  await command('browsingContext.activate', { context: tablet });
+  await pointerClick(tablet, '#deck-fullscreen');
+  await wait(tablet, `!!document.fullscreenElement && document.getElementById('deck-fullscreen').getAttribute('aria-label') === 'Exit fullscreen'`);
+  assert.equal(await evaluate(tablet, "document.getElementById('deck-fullscreen').getAttribute('aria-pressed')"), 'true');
+  await pointerClick(tablet, '#deck-fullscreen');
+  await wait(tablet, `!document.fullscreenElement && document.getElementById('deck-fullscreen').getAttribute('aria-label') === 'Enter fullscreen'`);
+  await pointerClick(tablet, '#deck-fullscreen');
+  await wait(tablet, `!!document.fullscreenElement`);
+  await evaluate(tablet, 'document.exitFullscreen()');
+  await wait(tablet, `document.getElementById('deck-fullscreen').getAttribute('aria-pressed') === 'false'`);
+  await command('browsingContext.navigate', { context: tablet, url: base, wait: 'complete' });
+  assert.equal(await evaluate(tablet, "document.getElementById('deck-fullscreen').hidden"), true);
+  await pointerClick(tablet, '#fullscreen');
+  await wait(tablet, `!!document.fullscreenElement`);
+  await pointerClick(tablet, '#fullscreen');
+  await wait(tablet, `!document.fullscreenElement`);
+  await command('browsingContext.navigate', { context: tablet, url: `${base}/deck`, wait: 'complete' });
+  await wait(tablet, `document.getElementById('connection').textContent === 'Connected'`);
+  console.log('PASS: floating icon enters/exits fullscreen, tracks external exit, and original fullscreen control still works.');
+  await evaluate(tablet, "document.querySelector('.deck-button').click()");
+  await wait(tablet, `document.getElementById('notice').textContent === 'Updated live — done'`);
+  assert.equal(await readFile(marker, 'utf8'), 'activated');
+  await command('browsingContext.setViewport', { context: tablet, viewport: { width: 800, height: 600 } });
+  const deckScreenshot = await command('browsingContext.captureScreenshot', { context: tablet });
+  await writeFile('artifacts/deck.png', Buffer.from(deckScreenshot.data, 'base64'));
+  console.log('PASS: deck-only view reuses pairing, hides page chrome, fits landscape/portrait/narrow screens, and activates actions.');
+  assert.equal(await evaluate(tablet, 'document.documentElement.scrollWidth <= innerWidth'), true);
+  assert.equal(svgExternalRequests, 0, 'SVG images cannot load external resources');
+  assert.equal(await evaluate(tablet, "window.__svgExecuted === true || !!document.querySelector('.deck-button svg')"), false);
+  assert.equal(await evaluate(tablet, `document.querySelector('[data-button-id="legacy-emoji"] .deck-icon').textContent`),'♫');
+  assert.equal(await evaluate(tablet, `document.querySelector('[data-button-id="legacy-svg"] img').src`),legacyData);
+  console.log('PASS: existing saved custom icons remain passive and compatible; no upload or emoji controls are exposed.');
+  await command('browsingContext.activate', { context: editor });
+  await evaluate(editor, "document.getElementById('icon-library').open = true");
+  await wait(editor, `document.querySelector('[data-icon-id]') !== null`);
+  await evaluate(editor, "document.getElementById('icon-search').value = 'terminal'; document.getElementById('icon-search').dispatchEvent(new Event('input')); document.querySelector('[data-icon-id=fa-solid-terminal]').click(); document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  await command('browsingContext.reload', { context: editor, wait: 'complete' });
+  await wait(editor, `document.querySelector('#icon-preview img')?.naturalWidth > 0`);
+  await evaluate(editor, "document.getElementById('icon-library').open = true");
+  await wait(editor, `document.querySelector('[data-icon-id]') !== null`);
+  await evaluate(editor, "document.getElementById('icon-search').value = 'terminal'; document.getElementById('icon-search').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate(editor, "document.querySelector('[data-icon-id=fa-solid-terminal]').getAttribute('aria-pressed')"), 'true');
+  const chosenIcon = await evaluate(editor, "document.querySelector('#icon-preview img').src");
+  await command('browsingContext.activate', { context: tablet });
+  await wait(tablet, `document.querySelector('.deck-button img')?.src === ${JSON.stringify(chosenIcon)} && document.querySelector('.deck-button img').naturalWidth > 0`);
+  assert.equal(await evaluate(tablet, "document.querySelector('.deck-button img').src"), chosenIcon);
+  console.log('PASS: built-in icon survives apply/save/reload and appears on the tablet.');
+  // All audio writes below target only the isolated fake wpctl, never host hardware.
+  await command('browsingContext.activate', { context: editor });
+  const beforeToggle = await readSaved();
+  await evaluate(editor, `document.querySelector('.deck-cell[data-x="1"][data-y="0"] .empty-cell').click(); document.getElementById('button-label').value = 'Main mic'; document.getElementById('action-type').value = 'toggle'; document.getElementById('action-type').dispatchEvent(new Event('change'))`);
+  assert.equal(await evaluate(editor, "document.getElementById('toggle-fields').hidden"),false);
+  assert.equal(await evaluate(editor, "document.getElementById('keys-fields').hidden && document.getElementById('command-fields').hidden && !document.getElementById('action-executable').required"),true);
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-on-label').value"),'On');
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-off-label').value"),'Off');
+  await evaluate(editor,"document.getElementById('toggle-microphone-example').click(); document.getElementById('toggle-on-label').value='Live'; document.getElementById('toggle-off-label').value='Quiet'");
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-first-title').textContent"),'Turn on command');
+  await chooseIcon(editor,'microphone');
+  await evaluate(editor, "document.getElementById('button-form').requestSubmit(); document.getElementById('save').click()");
+  await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
+  const withToggle = await readSaved();
+  const mic = withToggle.buttons.find(button=>button.label==='Main mic');
+  assert.ok(mic);
+  assert.deepEqual(withToggle.actions.find(action=>action.id===mic.actionId),{id:mic.actionId,type:'toggle',...MICROPHONE_EXAMPLE});
+  assert.equal(mic.onLabel,'Live');assert.equal(mic.offLabel,'Quiet');
+  assert.deepEqual(withToggle.buttons.filter(button=>button.id!==mic.id),beforeToggle.buttons);
+  assert.deepEqual(withToggle.actions.filter(action=>action.id!==mic.actionId),beforeToggle.actions);
+  await command('browsingContext.reload',{context:editor,wait:'complete'});
+  await wait(editor, `document.querySelector('[data-button-id="${mic.id}"]') !== null`);
+  await evaluate(editor, `document.querySelector('[data-button-id="${mic.id}"]').click()`);
+  assert.equal(await evaluate(editor,"document.getElementById('action-type').value"),'toggle');
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-state-executable').value"),'sh');
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-on-label').value"),'Live');
+  await command('browsingContext.activate',{context:tablet});
+  const micSelector = `[data-button-id="${mic.id}"]`;
+  const micNode = `document.querySelector(${JSON.stringify(micSelector)})`;
+  await wait(tablet,`${micNode}?.dataset.state === 'off' && !${micNode}.disabled`);
+  assert.equal(await evaluate(tablet,`${micNode}.getAttribute('role')`),'switch');
+  assert.equal(await evaluate(tablet,`${micNode}.getAttribute('aria-checked')`),'false');
+  await evaluate(tablet,`window.__micNode = ${micNode}`);
+  audio.change({delaySet:250});
+  await pointerClick(tablet,micSelector);
+  await wait(tablet,`${micNode}?.querySelector('.toggle-state').textContent === 'Updating…'`);
+  assert.equal(await evaluate(tablet,`${micNode}.disabled && !${micNode}.hasAttribute('aria-checked')`),true);
+  await wait(tablet,`${micNode}?.dataset.state === 'on' && !${micNode}.disabled`);
+  assert.equal(audio.status().muted,false);
+  assert.equal(await evaluate(tablet,`${micNode}.getAttribute('aria-checked')`),'true');
+  await pointerClick(tablet,micSelector);
+  await wait(tablet,`${micNode}?.dataset.state === 'off' && !${micNode}.disabled`);
+  assert.equal(audio.status().muted,true);
+  assert.deepEqual(audio.status().calls.filter(args=>args[0]==='set-mute'),[['set-mute','@DEFAULT_AUDIO_SOURCE@','0'],['set-mute','@DEFAULT_AUDIO_SOURCE@','1']]);
+  audio.change({muted:false});
+  await wait(tablet,`${micNode}?.dataset.state === 'on'`);
+  assert.equal(await evaluate(tablet,`${micNode} === window.__micNode`),true,'state polling preserves the actual switch');
+  assert.equal(await evaluate(tablet,`document.activeElement === window.__micNode`),true,'busy activation and state polling preserve keyboard focus');
+  audio.change({muted:true});
+  await wait(tablet,`${micNode}?.dataset.state === 'off'`);
+  assert.equal((await readSaved()).revision,withToggle.revision,'live state never persists a new config revision');
+  assert.equal(await evaluate(tablet,`${micNode}.querySelector('.toggle-state').textContent`),'Quiet');
+  console.log('PASS: generic two-command toggle and custom labels survive save/reload; explicit actions/external changes preserve the focused switch.');
+  audio.change({fail:'get-volume'});
+  await wait(tablet,`${micNode}?.dataset.state === 'unknown' && ${micNode}.disabled`);
+  assert.equal(await evaluate(tablet,`${micNode}.querySelector('.toggle-state').textContent`),'Unavailable');
+  assert.equal(await evaluate(tablet,`${micNode}.hasAttribute('aria-checked')`),false);
+  const writesBefore = audio.status().calls.filter(args=>args[0]==='set-mute').length;
+  await evaluate(tablet,`${micNode}.dispatchEvent(new MouseEvent('click',{bubbles:true}))`);
+  assert.equal(audio.status().calls.filter(args=>args[0]==='set-mute').length,writesBefore);
+  assert.equal(await evaluate(tablet,"document.querySelector('.deck-button').disabled"),false,'ordinary commands still work without an available microphone');
+  audio.change({fail:null});
+  await wait(tablet,`${micNode}?.dataset.state === 'off' && !${micNode}.disabled`);
+  audio.change({fail:'set-mute'});
+  await pointerClick(tablet,micSelector);
+  await wait(tablet,"document.getElementById('notice').textContent === 'Toggle command failed.'");
+  assert.notEqual(await evaluate(tablet,`${micNode}.getAttribute('aria-checked')`),'true');
+  assert.equal(audio.status().muted,true);
+  audio.change({fail:null});
+  await wait(tablet,`${micNode}?.dataset.state === 'off' && !${micNode}.disabled`);
+  console.log('PASS: unavailable probes disable only microphone controls, and failed writes never pretend the mic is on.');
+  // Hold an older Off poll, activate successfully, then release that stale response.
+  await evaluate(tablet,`(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (args[0] === '/api/state') {
+        window.fetch = original;
+        await new Promise(resolve => { window.__releaseState = resolve; document.body.dataset.stateHeld = 'true'; });
+        const json = response.json.bind(response);
+        response.json = async () => { const data = await json(); setTimeout(()=>{document.body.dataset.stateConsumed='true'},0); return data; };
+      }
+      return response;
+    };
+  })()`);
+  await wait(tablet,"document.body.dataset.stateHeld === 'true'");
+  await pointerClick(tablet,micSelector);
+  await wait(tablet,`${micNode}?.dataset.state === 'on' && !${micNode}.disabled`);
+  await evaluate(tablet,"window.__releaseState()");
+  await wait(tablet,"document.body.dataset.stateConsumed === 'true'");
+  assert.equal(await evaluate(tablet,`${micNode}.getAttribute('aria-checked')`),'true','late polls cannot overwrite an authoritative activation result');
+  await command('browsingContext.activate',{context:editor});
+  await evaluate(editor,`document.querySelector('.deck-cell[data-x="2"][data-y="0"] .empty-cell').click();document.getElementById('button-label').value='Desk light';document.getElementById('action-type').value='toggle';document.getElementById('action-type').dispatchEvent(new Event('change'))`);
+  await chooseIcon(editor,'lightbulb');
+  const lightState=light.command('state'),lightAction=light.command('toggle');
+  await evaluate(editor,`document.getElementById('toggle-state-executable').value=${JSON.stringify(lightState.executable)};document.getElementById('toggle-state-args').value=${JSON.stringify(JSON.stringify(lightState.args))};document.getElementById('toggle-first-executable').value=${JSON.stringify(lightAction.executable)};document.getElementById('toggle-first-args').value=${JSON.stringify(JSON.stringify(lightAction.args))};document.getElementById('button-form').requestSubmit();document.getElementById('save').click()`);
+  await wait(editor,`document.getElementById('save-state').textContent==='All changes saved'`);
+  const lightButton=(await readSaved()).buttons.find(button=>button.label==='Desk light');
+  assert.equal((await readSaved()).actions.find(action=>action.id===lightButton.actionId).commands.length,1);
+  await command('browsingContext.reload',{context:editor,wait:'complete'});
+  await wait(editor,`document.querySelector('[data-button-id="${lightButton.id}"]')!==null`);
+  await evaluate(editor,`document.querySelector('[data-button-id="${lightButton.id}"]').click()`);
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-first-title').textContent"),'Toggle command');
+  assert.equal(await evaluate(editor,"document.getElementById('toggle-off-executable').value"),'');
+  await command('browsingContext.activate',{context:tablet});
+  const lightSelector=`[data-button-id="${lightButton.id}"]`, lightNode=`document.querySelector(${JSON.stringify(lightSelector)})`;
+  await wait(tablet,`${lightNode}?.dataset.state==='off'&&!${lightNode}.disabled`);
+  assert.equal(await evaluate(tablet,`${lightNode}.querySelector('.toggle-state').textContent`),'Off');
+  await pointerClick(tablet,lightSelector);
+  await wait(tablet,`${lightNode}?.dataset.state==='on'&&!${lightNode}.disabled`);
+  assert.equal(await evaluate(tablet,`${lightNode}.querySelector('.toggle-state').textContent`),'On');
+  assert.equal(await evaluate(tablet,`${micNode}.dataset.state==='on'&&${micNode}.querySelector('.toggle-state').textContent==='Live'`),true,'one toggle must not overwrite another state or labels');
+  await pointerClick(tablet,lightSelector);await wait(tablet,`${lightNode}?.dataset.state==='off'&&!${lightNode}.disabled`);
+  const legacyRequest=await fetch(base+`/api/activate/${lightButton.id}`,{method:'POST',headers:{Authorization:`Bearer ${deviceToken}`,'Content-Type':'application/json'},body:'{}'});
+  assert.equal(legacyRequest.status,200);await legacyRequest.arrayBuffer();
+  await wait(tablet,`${lightNode}?.dataset.state==='on'`);
+  assert.equal(audio.status().muted,false);assert.deepEqual(light.status().calls.filter(call=>call!=='state'),['toggle','toggle','toggle']);
+  console.log('PASS: one-command toggle/default labels and legacy empty-body activation work; unrelated toggle state remains independent.');
+  await command('browsingContext.setViewport',{context:tablet,viewport:{width:390,height:844}});
+  assert.equal(await evaluate(tablet,`(() => {const button=${micNode}.getBoundingClientRect();const status=${micNode}.querySelector('.toggle-meta').getBoundingClientRect();const text=${micNode}.querySelector('.toggle-state');const singleLine=text.getBoundingClientRect().height<=parseFloat(getComputedStyle(text).lineHeight)*1.2;return singleLine&&status.left>=button.left&&status.right<=button.right&&status.bottom<=button.bottom&&document.documentElement.scrollWidth<=innerWidth;})()`),true,'narrow microphone status stays readable on one line and inside its button');
+  const toggleScreenshot=await command('browsingContext.captureScreenshot',{context:tablet});
+  await writeFile('artifacts/toggle.png',Buffer.from(toggleScreenshot.data,'base64'));
+  console.log('PASS: stale poll protection and narrow-screen microphone switch rendering. Real microphone was not changed.');
+  assert.deepEqual(errors, []);
+  console.log('PASS: narrow viewport has no page overflow; no browser console errors.');
+  await command('session.end');
+} catch (error) {
+  console.error('FAIL:', error.message); process.exitCode = 1;
+} finally {
+  clearTimeout(globalTimeout);
+  if (socket) socket.close();
+  // The profile is isolated; no existing browser or user profile is touched.
+  const exited = browser.exitCode !== null || browser.signalCode !== null;
+  if (!exited) {
+    const stopped = new Promise(resolve => browser.once('exit', resolve));
+    browser.kill('SIGTERM');
+    const killTimer = setTimeout(() => browser.kill('SIGKILL'), 3000);
+    await stopped; clearTimeout(killTimer);
+  }
+  await new Promise(resolve => server.close(resolve));
+  await rm(scratch, { recursive: true, force: true });
+}

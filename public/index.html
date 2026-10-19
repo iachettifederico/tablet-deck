@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101719">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Tablet Deck</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Tablet Deck home"><img src="/icon.svg" width="44" height="44" alt=""><span>Tablet Deck<small>YOUR SHORTCUT TO EVERYTHING</small></span></a>
+    <div class="top-actions"><a id="deck-view-link" href="/deck">Deck view</a><span id="connection" class="status" role="status">Not connected</span><button id="fullscreen" class="quiet">Full screen</button><button id="forget" class="quiet">Forget pairing</button></div>
+  </header>
+  <main>
+    <section id="pair-panel" class="pair-panel" hidden>
+      <span class="eyebrow">LET’S CONNECT</span><h1>Your controls, within reach.</h1>
+      <p>Open the pairing link printed by the computer service. On the tablet, use the same trusted Wi-Fi network.</p>
+      <form id="pair-form"><label for="pair-link">Pairing link or token</label><input id="pair-link" type="password" autocomplete="off" required><button class="primary">Connect</button></form>
+      <p class="muted">The desktop editor needs its separate private editor link.</p>
+    </section>
+    <section id="workspace" hidden>
+      <div class="section-heading"><div><span id="mode-label" class="eyebrow">PERSONAL CONTROL SURFACE</span><h1 id="page-title">Make room for flow.</h1><p id="page-description">Your tools. One touch away.</p></div><div id="editor-actions" hidden><button id="reload" class="quiet">Reload saved</button><button id="save" class="primary">Save deck</button></div></div>
+      <div id="editor-toolbar" class="toolbar" hidden>
+        <div class="grid-size"><span class="eyebrow">GRID LAYOUT</span><label for="columns">Columns</label><input id="columns" type="number" min="1" max="8" value="4"><span aria-hidden="true">×</span><label for="rows">Rows</label><input id="rows" type="number" min="1" max="8" value="3"><button id="resize" class="quiet">Resize</button></div>
+        <span id="save-state" class="muted">All changes saved</span>
+      </div>
+      <div id="content-layout" class="content-layout">
+        <section class="deck-panel" aria-label="Control surface"><div class="deck-scroll"><div id="deck" class="deck"></div></div><p id="deck-hint" class="deck-hint"></p></section>
+        <aside id="inspector" class="inspector" hidden>
+          <div class="inspector-heading"><span class="eyebrow">BUTTON DETAILS</span><span id="cell-label" class="muted">Choose a cell</span></div>
+          <form id="button-form">
+            <label for="button-label">Label</label><input id="button-label" maxlength="60" placeholder="Open terminal" required>
+            <div class="field-row"><div><span class="field-label">Icon</span><span id="icon-preview" class="icon-preview deck-icon" role="img" aria-label="Choose a Font Awesome icon"></span></div><div><label for="button-color">Accent</label><input id="button-color" type="color" value="#59e1c5"></div></div>
+            <details id="icon-library" class="icon-library"><summary>Choose a Font Awesome icon</summary>
+              <label for="icon-search">Search all free icons</label><input id="icon-search" type="search" placeholder="Music, terminal, GitHub…" aria-controls="icon-options" autocomplete="off">
+              <label for="icon-style">Style</label><select id="icon-style"><option value="all">All styles</option><option value="solid">Solid</option><option value="regular">Regular</option><option value="brands">Brands</option></select>
+              <p id="icon-count" class="field-help" role="status">Open to load the full local catalog.</p><button id="icon-retry" type="button" class="quiet" hidden>Retry loading icons</button>
+              <div id="icon-options" class="icon-options" role="group" aria-label="Available Font Awesome icons"></div><p id="icon-empty" class="field-help" hidden>No icons match. Try another search or style.</p>
+              <div id="icon-pagination" class="icon-pagination" hidden><button id="icon-previous" type="button" class="quiet">Previous</button><span id="icon-page" class="muted"></span><button id="icon-next" type="button" class="quiet">Next</button></div>
+              <p class="field-help"><span id="icon-version">Font Awesome Free</span> by Fonticons, Inc. · Icons: CC BY 4.0 · <a href="/fontawesome/LICENSE.txt" target="_blank" rel="noopener noreferrer">License</a>. Light color applied; original artwork retained. Pro icons require a separate license.</p>
+            </details>
+            <p class="field-help">Choose a Font Awesome icon, then Apply changes and Save deck.</p>
+            <div class="field-row"><div><label for="button-column">Column</label><input id="button-column" type="number" min="1" max="8" value="1" required></div><div><label for="button-row">Row</label><input id="button-row" type="number" min="1" max="8" value="1" required></div></div>
+            <label for="action-type">Action</label><select id="action-type"><option value="keys">Keyboard shortcut</option><option value="command">Run a command</option><option value="toggle">Toggle</option></select>
+            <div id="keys-fields">
+              <fieldset class="modifier-fieldset"><legend>Modifiers</legend><div id="modifier-options" class="modifier-options"></div></fieldset>
+              <label for="action-keys">Key combination</label><input id="action-keys" placeholder="$mod+ret" value="ctrl+alt+t" aria-describedby="shortcut-help shortcut-preview">
+              <p class="shortcut-preview">Will send: <output id="shortcut-preview" for="action-keys" aria-live="polite"></output></p>
+              <p id="shortcut-help" class="field-help">Choose modifiers, then type a key. Super = Windows key ($mod); ret = Return (Enter). Try $mod+ret → super+Return. This opens a terminal only if your desktop binds that shortcut. Other keys: Escape, Tab, space, F1–F12. Requires X11 and xdotool.</p>
+            </div>
+            <div id="command-fields" hidden><label for="action-executable">Executable</label><input id="action-executable" placeholder="xdg-open"><label for="action-args">Arguments (JSON array)</label><textarea id="action-args" rows="3" spellcheck="false">[]</textarea><p class="field-help">Example: ["https://example.com"]. No implicit shell. Commands run as your computer user.</p><p class="field-help">For <code>notify-send $(date)</code>, use executable <code>sh</code> and arguments <code>["-c", "notify-send \&quot;$(date)\&quot;"]</code>. Only use shell programs you trust.</p></div>
+            <div id="toggle-fields" hidden>
+              <p class="field-help">One action command toggles. Add a second command to use separate On and Off actions. State is checked before and after execution; it is never guessed.</p>
+              <div class="field-row"><div><label for="toggle-on-label">On label</label><input id="toggle-on-label" maxlength="60" value="On" placeholder="On"></div><div><label for="toggle-off-label">Off label</label><input id="toggle-off-label" maxlength="60" value="Off" placeholder="Off"></div></div>
+              <p class="field-help">Labels only change display text. The state command must exit 0 and print lowercase <code>on</code> or <code>off</code>. Other output or a failed command means Unavailable.</p>
+              <fieldset class="toggle-command"><legend>State-check command</legend><label for="toggle-state-executable">Executable</label><input id="toggle-state-executable" placeholder="/path/to/read-state"><label for="toggle-state-args">Arguments (JSON array)</label><textarea id="toggle-state-args" rows="3" spellcheck="false">[]</textarea><p class="field-help">Runs repeatedly while clients are connected. Use only trusted, fast, read-only checks. Do not put a toggle or other side effect here.</p></fieldset>
+              <fieldset class="toggle-command"><legend id="toggle-first-title">Toggle command</legend><label for="toggle-first-executable">Executable</label><input id="toggle-first-executable" placeholder="/path/to/toggle"><label for="toggle-first-args">Arguments (JSON array)</label><textarea id="toggle-first-args" rows="3" spellcheck="false">[]</textarea></fieldset>
+              <fieldset class="toggle-command"><legend>Turn off command (optional)</legend><label for="toggle-off-executable">Executable</label><input id="toggle-off-executable" placeholder="Leave empty for one-command toggle"><label for="toggle-off-args">Arguments (JSON array)</label><textarea id="toggle-off-args" rows="3" spellcheck="false">[]</textarea></fieldset>
+              <p id="toggle-mode" class="field-help">One command: toggle.</p><p class="field-help">No implicit shell. To use a shell program, explicitly choose <code>sh</code> with <code>["-c", "your trusted script"]</code>. Commands run as your computer user. There is no automatic action retry.</p>
+              <button type="button" id="toggle-microphone-example" class="quiet">Load microphone example</button><p class="field-help">Optional PipeWire example using wpctl, sh and awk. Every command remains editable; this does not run it.</p>
+              <p id="toggle-legacy" class="field-help" hidden>This saved microphone preset keeps its original provider until you edit a command or load an example. Labels can change independently.</p>
+              <p id="toggle-status" class="field-help" role="status">Save deck to read toggle state.</p>
+            </div>
+            <div class="form-actions"><button class="primary" id="apply">Add button</button><button id="delete" type="button" class="danger" hidden>Delete</button></div>
+          </form>
+          <details class="pairing-details"><summary>Connect your tablet</summary><p>Open a link below on the same trusted Wi-Fi. Links are secrets. The service must be started with <code>--lan</code>.</p><div id="pairing-links"></div><form id="device-form"><label for="device-name">New device name</label><input id="device-name" maxlength="60" placeholder="Living room tablet" required><button type="submit" class="quiet">Add device</button></form><p>Each device has separate saved links. Revoke a device to disable its links; restarting keeps pairing intact.</p><p>HTTP is unencrypted. Never expose the service to the internet.</p><a id="preview-link" target="_blank" rel="noopener noreferrer">Open tablet preview ↗</a></details>
+        </aside>
+      </div>
+    </section>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  </main>
+  <button id="deck-fullscreen" type="button" class="floating-fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen" aria-pressed="false" hidden>
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path class="fullscreen-enter" d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>
+      <path class="fullscreen-exit" d="M3 8h5V3m8 0v5h5M8 21v-5H3m13 5v-5h5"/>
+    </svg>
+  </button>
+  <footer><span>TABLET DECK <span class="footer-dot">/</span> DESIGNED FOR YOUR FLOW</span><span>Local. Personal. In your control.</span></footer>
+</body>
+</html>
