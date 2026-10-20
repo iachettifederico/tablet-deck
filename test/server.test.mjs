@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import http from 'node:http';
 import { createDeckServer } from '../src/server.mjs';
+import { waitForText } from './helpers/launch.mjs';
 
 const adminToken = 'a'.repeat(64);
 const deviceToken = 'd'.repeat(64);
@@ -56,8 +57,8 @@ test('configured commands run once with literal arguments; device receives no co
   assert.equal(JSON.stringify(deck.body).includes('executable'), false);
   assert.equal(JSON.stringify(deck.body).includes(marker), false);
   const result = await f.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} });
-  assert.deepEqual(result, { status: 200, body: { ok: true } });
-  assert.equal(await readFile(marker, 'utf8'), literal);
+  assert.deepEqual(result, { status: 200, body: { ok: true, launched: true } });
+  assert.equal(await waitForText(marker, literal), literal);
   assert.deepEqual(await f.request('/api/activate/nope', { token: deviceToken, method: 'POST', body: {} }), { status: 404, body: { error: 'Button not found.' } });
   assert.equal((await f.config()).body.revision, 1);
 });
@@ -186,32 +187,43 @@ test('explicit shell evaluates notify-send $(date) at activation while normal ar
   const host = await fixture(t, { commandEnv: { ...process.env, PATH: bin } });
   const config = addCommand((await host.config()).body, '/bin/sh', ['-c', 'notify-send "$(date)"']);
   assert.equal((await host.save(config)).status, 200);
-  assert.deepEqual(await host.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} }), { status: 200, body: { ok: true } });
-  assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), [date]);
+  assert.deepEqual(await host.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} }), { status: 200, body: { ok: true, launched: true } });
+  assert.deepEqual(JSON.parse(await waitForText(marker, JSON.stringify([date]))), [date]);
   const literal = addCommand((await host.config()).body, join(bin, 'notify-send'), ['$(date)']);
   assert.equal((await host.save(literal)).status, 200);
-  assert.deepEqual(await host.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} }), { status: 200, body: { ok: true } });
-  assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), ['$(date)']);
+  assert.deepEqual(await host.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} }), { status: 200, body: { ok: true, launched: true } });
+  assert.deepEqual(JSON.parse(await waitForText(marker, JSON.stringify(['$(date)']))), ['$(date)']);
 });
 
-test('failed and timed out commands return errors and reject concurrent execution', async t => {
-  const f = await fixture(t, { timeoutMs: 100 });
-  let config = addCommand((await f.config()).body, process.execPath, ['-e', 'process.exit(7)']);
+test('shortcut failures, timeouts and output limits preserve the activation lock', async t => {
+  const env = { ...process.env, PATH: '', DISPLAY: ':test' };
+  const f = await fixture(t, { timeoutMs: 500, commandEnv: env });
+  const bin = join(f.dir, 'bin'); await mkdir(bin); env.PATH = bin;
+  const marker = join(f.dir, 'shortcut-started.txt');
+  await writeFile(join(bin, 'xdotool'), `#!${process.execPath}
+import('node:fs').then(fs => {
+  const key = process.argv.at(-1);
+  if (key === 'fail') process.exit(7);
+  if (key === 'noisy') process.stdout.write('x'.repeat(70000));
+  else fs.writeFileSync(${JSON.stringify(marker)}, 'started');
+  setInterval(() => {}, 1000);
+});
+`, { mode: 0o700 });
+  let config = addCommand((await f.config()).body, 'unused');
+  config.actions = [{ id: 'action-1', type: 'keys', keys: 'fail' }];
   assert.equal((await f.save(config)).status, 200);
   assert.deepEqual(await f.request('/api/activate/button-1', { method: 'POST', body: {} }), { status: 422, body: { error: 'Action failed (exit code 7).' } });
-  config = (await f.config()).body;
-  config.actions[0].args = ['-e', 'setInterval(() => {}, 1000)'];
-  assert.equal((await f.save(config)).status, 200);
+  config = (await f.config()).body; config.actions[0].keys = 'hang';
+  const saved = await f.save(config); assert.equal(saved.status, 200);
   const first = f.request('/api/activate/button-1', { method: 'POST', body: {} });
-  // A response is issued only once the first execution owns the slot.
-  let busy;
-  for (let i = 0; i < 10; i++) {
-    busy = await f.request('/api/activate/button-1', { method: 'POST', body: {} });
-    if (busy.status === 409) break;
-  }
-  assert.deepEqual(busy, { status: 409, body: { error: 'Another action is still running.' } });
+  await waitForText(marker, 'started');
+  assert.deepEqual(await f.request('/api/activate/button-1', { method: 'POST', body: {} }), { status: 409, body: { error: 'Another action is still running.' } });
   assert.deepEqual(await first, { status: 422, body: { error: 'Action timed out.' } });
-  assert.equal((await f.config()).body.revision, 2);
+  assert.deepEqual((await f.config()).body, saved.body);
+  config = (await f.config()).body; config.actions[0].keys = 'noisy';
+  const noisy = await f.save(config); assert.equal(noisy.status, 200);
+  assert.deepEqual(await f.request('/api/activate/button-1', { method: 'POST', body: {} }), { status: 422, body: { error: 'Action output limit exceeded.' } });
+  assert.deepEqual((await f.config()).body, noisy.body);
 });
 
 test('LAN addresses acquired after service startup are accepted while foreign hosts stay rejected', async t => {

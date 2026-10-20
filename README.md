@@ -68,7 +68,9 @@ The shell evaluates `date` each time you tap the button. Quoting `"$(date)"` pas
 
 If you explicitly configure a shell as the executable, you are granting that shell its full capabilities. Do not configure untrusted commands or interpolate untrusted input into the shell program. Actions run as your computer user, from the directory where the service was started.
 
-One action can run at a time. Actions are terminated after **10 seconds** or **64 KiB of combined output**. Commands intended to stay running should use an appropriate application launcher or an existing user-service manager instead. Standard output/error is consumed, not shown on the tablet; failures report the exit code. An interrupted connection never automatically repeats an action.
+**Run a command launches without waiting for the application to close.** The dashboard releases its activation slot once the operating system starts the process, so Calculator and other desktop apps can stay open while you use other buttons. A successful command response is `{ "ok": true, "launched": true }`, displayed as **launched**, not **done**. A missing executable still reports an error; a later exit code is not a completion result. Command input/output is discarded, with no implicit shell and no dashboard lifetime timeout. Use only trusted programs: this is an application launcher, not a bounded job runner. Applications remain subject to the operating system and may be closed by a user-service restart or logout.
+
+**Keyboard shortcuts and toggle actions still wait for completion**, retain their **10-second / 64-KiB combined-output** limits, and keep the single in-flight activation lock. A plain command holds that same lock only during startup, never for its application's lifetime. Toggle state probes and post-write verification are unchanged. An interrupted connection never automatically repeats an action.
 
 ### Create any command-based toggle
 
@@ -91,7 +93,7 @@ There is no target restriction: control any host-accessible binary state. Tools/
 
 **State checks run repeatedly. Use trusted, fast, read-only commands.** The app cannot make an arbitrary script read-only: a mutating probe can repeat side effects during polling. There is no implicit shell. For a shell program, explicitly select `sh` and arguments `["-c", "your trusted script"]`. Other executable/argument values are literal; commands run as your user. Device credentials can activate configured IDs but cannot read/edit command definitions.
 
-Actual state normally refreshes about every two seconds on visible pages, independently per action. Probes are coalesced/cached for750ms; at most8 generic probes run concurrently. Each state subprocess is limited to1.5seconds/64KiB combined output; action subprocesses retain10seconds/64KiB. Many slow probes can lengthen a refresh cycle. Clients allow20seconds for state batches/activation, including pre/post checks. Graceful CLI shutdown allows35seconds for in-flight checks/actions. Dynamic state does not increment deck revisions; obsolete configurations/caches are invalidated.
+Actual state normally refreshes about every two seconds on visible pages, independently per action. Probes are coalesced/cached for750ms; at most8 generic probes run concurrently. Each state subprocess is limited to1.5seconds/64KiB combined output; toggle-action subprocesses retain10seconds/64KiB. Many slow probes can lengthen a refresh cycle. Clients allow20seconds for state batches/activation, including pre/post checks. Graceful CLI shutdown allows35seconds for in-flight checks/actions. Dynamic state does not increment deck revisions; obsolete configurations/caches are invalidated.
 
 A modern activation sends `{ "on": true }` or `{ "on": false }`. The host reads actual state, skips an action already satisfied, otherwise executes the single toggle command once or selects On/Off, then verifies the resulting state. Only an observed match confirms success. Concurrent actions remain excluded. Busy/offline/unknown controls do not pretend to be On or Off. Late polls cannot overwrite a newer action/configuration. Actions are never automatically retried, including after failed verification or lost connections.
 
@@ -131,6 +133,7 @@ New tablet and preview links open this view by default. If you are already paire
 
 The desktop editor uses a compact header, a centered preview with approximately104px square keys for a standard four-column layout, and a420–520px inspector. Larger grids scale within the preview and scroll when needed rather than stretching keys across the window. At960px and below, the inspector stacks below the deck. The tablet views keep their existing layout.
 
+- New empty cells default to **Run a command**. Editing a saved keyboard shortcut, command or toggle retains its existing action type.
 - **Appearance / Action** separate visual settings from command and shortcut configuration. Keyboard arrows and Home/End navigate these inspector tabs without changing deck tabs.
 - **Add button / Apply changes** and **Delete** stay below the independently scrolling inspector. Required fields automatically reveal their pane and any folded command group before showing a validation error.
 - The **grid dimensions** control beside the deck tabs opens the grid-size settings; **Devices** in the header contains pairing links, device management and **Forget pairing**. Escape closes these popovers.

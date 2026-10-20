@@ -136,6 +136,15 @@ function send(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
+async function launchCommand(action, commandEnv) {
+  await new Promise((resolve, reject) => {
+    // GUI lifetime is not an activation lifetime. No pipes retain output or the dashboard.
+    const child = spawn(action.executable, action.args, { shell: false, detached: true, env: commandEnv, stdio: 'ignore' });
+    child.once('error', error => reject(problem(422, error.code === 'ENOENT' ? 'Executable not found on the computer.' : 'Unable to start action.')));
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+
 async function execute(action, { timeoutMs, commandEnv }) {
   const keyboard = action.type === 'keys';
   if (keyboard && !commandEnv.DISPLAY) throw problem(422, 'Keyboard input requires xdotool and an X11 session.');
@@ -264,6 +273,10 @@ export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-
               const state = action.target ? await microphone.setOn(body.on) : await toggles.setOn(action, body.on);
               const related = (snapshot.schemaVersion === 2 ? snapshot.tabs.flatMap(tab => tab.buttons) : snapshot.buttons).filter(item => item.actionId === action.id);
               return send(res, 200, { ok: true, state, states: Object.fromEntries(related.map(item => [item.id, state])), revision: snapshot.revision });
+            }
+            if (action.type === 'command') {
+              await launchCommand(action, commandEnv);
+              return send(res, 200, { ok: true, launched: true });
             }
             await execute(action, { timeoutMs, commandEnv });
           } finally { running = false; }

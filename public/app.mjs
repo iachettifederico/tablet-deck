@@ -179,7 +179,7 @@ function selectCell(x, y, button) {
   iconSvgDraft = button?.iconSvg; offIconSvgDraft = button?.offIconSvg; iconTarget = 'on';
   updateIconPreview();
   $('button-column').value = x + 1; $('button-row').value = y + 1;
-  $('action-type').value = action?.type || 'keys';
+  $('action-type').value = action?.type || 'command';
   $('action-keys').value = action?.keys || 'ctrl+alt+t';
   $('action-executable').value = action?.executable || '';
   $('action-args').value = JSON.stringify(action?.args || []);
@@ -412,7 +412,7 @@ async function activate(button, element) {
       stateEpoch++;
       toggleStates = { ...toggleStates, ...(result.states || { [button.id]: result.state }) };
       notify(`${button.label} — ${toggleView(result.state, { onLabel: button.onLabel, offLabel: button.offLabel }).label}`);
-    } else notify(`${button.label} — done`);
+    } else notify(`${button.label} — ${result.launched ? 'launched' : 'done'}`);
   } catch (error) { notify(error.message, true); }
   finally {
     toggleWriting = false; pending = false; label.textContent = button.label; connected(online);

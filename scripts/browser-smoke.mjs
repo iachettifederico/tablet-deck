@@ -6,12 +6,14 @@ import { join } from 'node:path';
 import { createDeckServer, makeToken } from '../src/server.mjs';
 import { fakeWpctl } from '../test/helpers/fake-wpctl.mjs';
 import { fakeToggle } from '../test/helpers/fake-toggle.mjs';
+import { gatedApp, waitForText } from '../test/helpers/launch.mjs';
 import { MICROPHONE_EXAMPLE } from '../public/toggles.mjs';
 
 const scratch = await mkdtemp(join(process.cwd(), '.browser-'));
 const adminToken = makeToken(); const deviceToken = makeToken();
 const audio = await fakeWpctl(join(scratch, 'audio'));
 const light = await fakeToggle(join(scratch, 'light'));
+const launchCleanups = [];
 let server = await createDeckServer({ dataDir: join(scratch, 'data'), adminToken, deviceToken, commandEnv: audio.env });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -92,6 +94,7 @@ try {
   })())`));
   console.log('OBSERVED: desktop editor layout ' + JSON.stringify(editorLayout));
   assert.deepEqual(editorLayout, { fullWidth: true, widerPanel: true, compactHeader: true, squarePreview: true, groupedInspector: true, pinnedActions: true, contained: true });
+  assert.equal(await evaluate(editor, "document.getElementById('action-type').value"), 'command', 'new buttons default to Run a command');
   const configBeforeInvalid = await fetch(base + '/api/config', { headers: { Authorization: `Bearer ${adminToken}` } }).then(response => response.json());
   await evaluate(editor, "document.getElementById('appearance-tab').focus()");
   await command('input.performActions', { context: editor, actions: [{ type: 'key', id: 'inspector-keyboard', actions: [{ type: 'keyDown', value: '\uE014' }, { type: 'keyUp', value: '\uE014' }] }] });
@@ -155,6 +158,7 @@ try {
   await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
   await command('browsingContext.reload', { context: editor, wait: 'complete' });
   await wait(editor, `document.getElementById('connection').textContent === 'Connected'`);
+  assert.equal(await evaluate(editor, "document.getElementById('action-type').value"), 'keys', 'saved shortcut type is preserved');
   assert.equal(await evaluate(editor, "document.getElementById('action-keys').value"), 'super+Return');
   assert.equal(await evaluate(editor, "document.querySelector('[data-modifier=super]').getAttribute('aria-pressed')"), 'true');
   await evaluate(editor, "document.getElementById('delete').click(); document.getElementById('save').click()");
@@ -254,8 +258,8 @@ try {
   const landingBounds = await evaluate(tablet, "JSON.stringify({ bottom: document.getElementById('deck').getBoundingClientRect().bottom, viewport: innerHeight })");
   console.log('OBSERVED: original tablet landing grid bounds ' + landingBounds);
   await evaluate(tablet, "document.querySelector('.deck-button').click()");
-  await wait(tablet, `document.getElementById('notice').textContent === 'Smoke action — done'`);
-  assert.equal(await readFile(marker, 'utf8'), 'activated');
+  await wait(tablet, `document.getElementById('notice').textContent === 'Smoke action — launched'`);
+  assert.equal(await waitForText(marker, 'activated'), 'activated');
   assert.equal(await evaluate(tablet, "document.getElementById('inspector').hidden"), true);
   console.log('PASS: tablet loads saved grid and executes the configured command.');
   // Firefox throttles background tabs; activate the editor only while saving.
@@ -349,8 +353,8 @@ try {
   await wait(tablet, `document.getElementById('connection').textContent === 'Connected'`);
   console.log('PASS: floating icon enters/exits fullscreen, tracks external exit, and original fullscreen control still works.');
   await evaluate(tablet, "document.querySelector('.deck-button').click()");
-  await wait(tablet, `document.getElementById('notice').textContent === 'Updated live — done'`);
-  assert.equal(await readFile(marker, 'utf8'), 'activated');
+  await wait(tablet, `document.getElementById('notice').textContent === 'Updated live — launched'`);
+  assert.equal(await waitForText(marker, 'activated'), 'activated');
   await command('browsingContext.setViewport', { context: tablet, viewport: { width: 800, height: 600 } });
   const deckScreenshot = await command('browsingContext.captureScreenshot', { context: tablet });
   await writeFile('artifacts/deck.png', Buffer.from(deckScreenshot.data, 'base64'));
@@ -588,8 +592,8 @@ try {
   await writeFile(swipeMarker, 'audio-touch-tap-sentinel');
   console.log('STAGE: a trusted touch tap after swipe suppression must execute the Audio action.');
   await touchTap(tablet, audioSelector);
-  await wait(tablet, `document.getElementById('notice').textContent === 'Swipe safe — done'`);
-  assert.equal(await readFile(swipeMarker, 'utf8'), 'tap', 'the next intentional touch tap works after swipe suppression');
+  await wait(tablet, `document.getElementById('notice').textContent === 'Swipe safe — launched'`);
+  assert.equal(await waitForText(swipeMarker, 'tap'), 'tap', 'the next intentional touch tap works after swipe suppression');
   await command('browsingContext.activate', { context: editor });
   await evaluate(editor, `Array.from(document.querySelectorAll('#tab-list [role=tab]')).find(tab => tab.textContent === 'Audio controls').click(); window.confirm = () => false; document.getElementById('delete-tab').click()`);
   assert.equal(await evaluate(editor, `Array.from(document.querySelectorAll('#tab-list [role=tab]')).some(tab => tab.textContent === 'Audio controls')`), true, 'cancelled populated-tab deletion leaves the draft intact');
@@ -600,6 +604,30 @@ try {
   await wait(editor, `document.getElementById('save-state').textContent === 'All changes saved'`);
   assert.equal((await readSaved()).tabs.length, 1, 'confirmed deletion persists only after Save deck');
   console.log('PASS: independent named grids persist, remain local per browser, and swipe safely changes tabs without activation.');
+  // A fake desktop application remains open while the dashboard launches another command.
+  const calculator = await gatedApp({ after: cleanup => launchCleanups.push(cleanup) });
+  const launchConfigResponse = await fetch(base+'/api/config',{headers:{Authorization:`Bearer ${adminToken}`}});
+  assert.equal(launchConfigResponse.status,200); const launchDeck = await launchConfigResponse.json();
+  const main = launchDeck.tabs[0];
+  let slot;
+  for(let y=0;y<main.layout.rows&&!slot;y++)for(let x=0;x<main.layout.columns;x++)if(!main.buttons.some(button=>button.x===x&&button.y===y)){slot={x,y};break;}
+  assert.ok(slot,'fake application needs an empty fixture cell');
+  launchDeck.actions.push({id:'calculator-action',type:'command',...calculator.command});
+  main.buttons.push({id:'calculator-button',actionId:'calculator-action',label:'Fake calculator',icon:'▶',color:'#59e1c5',...slot});
+  const launchSave=await fetch(base+'/api/config',{method:'PUT',headers:{Authorization:`Bearer ${adminToken}`,'Content-Type':'application/json'},body:JSON.stringify(launchDeck)});
+  assert.equal(launchSave.status,200);await launchSave.arrayBuffer();
+  const calculatorSelector='[data-button-id="calculator-button"]';
+  await command('browsingContext.activate',{context:tablet});
+  await wait(tablet,`document.querySelector('${calculatorSelector}')!==null`);
+  await pointerClick(tablet,calculatorSelector);
+  await wait(tablet,`document.getElementById('notice').textContent==='Fake calculator — launched'&&!document.querySelector('${calculatorSelector}').disabled`);
+  await calculator.started();
+  await writeFile(marker,'after-calculator-sentinel');
+  await pointerClick(tablet,mainSelector);
+  await wait(tablet,`document.getElementById('notice').textContent==='Updated live — launched'`);
+  assert.equal(await waitForText(marker,'activated'),'activated');
+  await calculator.pingAfter(0);
+  console.log('PASS: fake calculator stays open while another dashboard command runs; no real application was launched.');
   assert.deepEqual(errors, []);
   console.log('PASS: narrow viewport has no page overflow; no browser console errors.');
   await command('session.end');
@@ -616,6 +644,7 @@ try {
     const killTimer = setTimeout(() => browser.kill('SIGKILL'), 3000);
     await stopped; clearTimeout(killTimer);
   }
+  for (const cleanup of launchCleanups) await cleanup();
   await new Promise(resolve => server.close(resolve));
   await rm(scratch, { recursive: true, force: true });
 }

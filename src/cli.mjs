@@ -15,7 +15,10 @@ Usage: npm start -- [--lan] [--port <number>] [--data-dir <path>] [--links | --q
   --help             Show this help without starting the service.
 
 Keyboard actions require Linux X11 and xdotool on PATH.
-Commands run as your user, without an implicit shell, with a 10-second timeout.
+Commands run as your user, without an implicit shell, and launch without waiting for exit.
+Launched confirms startup, not successful completion; command output is discarded.
+Keyboard and toggle actions retain a 10-second timeout and 64-KiB output limit.
+New buttons default to Run a command; saved action types are preserved.
 Toggle state commands must exit 0 and print lowercase on or off.
 One action command toggles; two commands mean On then Off. Labels default to On/Off.
 The optional microphone example needs PipeWire/WirePlumber, wpctl, sh and awk.

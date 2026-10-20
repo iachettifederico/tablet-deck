@@ -25,4 +25,4 @@ Open http://127.0.0.1:3211/. Select keys, switch Appearance/Action (including ke
 
 ## Approval boundary
 
-The user approved this visual draft. It remains an isolated design reference; the real `/editor` uses the approved proportions with real forms, the full icon catalog, drag/drop, tabs, validation, independent On/Off icons, pairing and save flow. Do not remove those capabilities during integration. Calculator nonblocking launches and the new-button command default remain separate deferred requests. Empty sample cells retain the current Keyboard shortcut default.
+The user approved this visual draft. It remains an isolated design reference; the real `/editor` uses the approved proportions with real forms, the full icon catalog, drag/drop, tabs, validation, independent On/Off icons, pairing and save flow. Do not remove those capabilities during integration. Calculator launch behavior and the new-button default are separate from the approved visual design. This historical sample retains its Keyboard shortcut default; the real editor now defaults new buttons to Run a command.
