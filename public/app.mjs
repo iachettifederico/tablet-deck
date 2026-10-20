@@ -9,6 +9,7 @@ const $ = id => document.getElementById(id);
 const editor = location.pathname === '/editor';
 const deckOnly = location.pathname === '/deck';
 document.body.classList.toggle('deck-only', deckOnly);
+document.body.classList.toggle('editor-mode', editor);
 $('deck-view-link').hidden = editor;
 $('deck-fullscreen').hidden = !deckOnly;
 if (deckOnly) document.title = 'Deck · Tablet Deck';
@@ -130,10 +131,49 @@ function changed() {
   $('save-state').textContent = 'Unsaved changes';
   renderTabs(); renderGrid();
 }
+function setInspectorPanel(name, focus = false) {
+  if (!editor) return;
+  for (const panel of ['appearance', 'action']) {
+    const selected = panel === name; const control = $(`${panel}-tab`);
+    control.setAttribute('aria-selected', String(selected)); control.tabIndex = selected ? 0 : -1;
+    $(`${panel}-panel`).hidden = !selected;
+  }
+  $('button-form').scrollTop = 0;
+  if (focus) $(`${name}-tab`).focus({ preventScroll: true });
+}
+function revealEditorField(field) {
+  const panel = field.closest('[data-inspector-panel]');
+  if (panel) setInspectorPanel(panel.dataset.inspectorPanel);
+  for (let node = field.parentElement; node && node !== $('button-form'); node = node.parentElement) {
+    if (node.tagName === 'DETAILS') node.open = true;
+  }
+}
+for (const [index, panel] of ['appearance', 'action'].entries()) {
+  $(`${panel}-tab`).addEventListener('click', () => setInspectorPanel(panel));
+  $(`${panel}-tab`).addEventListener('keydown', event => {
+    const next = event.key === 'Home' ? 'appearance' : event.key === 'End' ? 'action' : ['ArrowLeft', 'ArrowRight'].includes(event.key) ? ['appearance', 'action'][1 - index] : undefined;
+    if (next) { event.preventDefault(); setInspectorPanel(next, true); }
+  });
+}
+// Report the first invalid field only after its pane and any folded group are visible.
+let invalidField; let reportingValidity = false;
+$('button-form').addEventListener('invalid', event => {
+  if (!editor || reportingValidity) return;
+  event.preventDefault();
+  if (invalidField) return;
+  invalidField = event.target;
+  queueMicrotask(() => {
+    const field = invalidField; invalidField = undefined;
+    revealEditorField(field); field.focus();
+    reportingValidity = true;
+    try { field.reportValidity(); } finally { reportingValidity = false; }
+  });
+}, true);
 function selectCell(x, y, button) {
   selection = button ? structuredClone(button) : { id: uniqueId('b-'), actionId: uniqueId('a-'), x, y };
   const action = button && config.actions?.find(action => action.id === button.actionId);
   $('cell-label').textContent = `Cell ${x + 1}, ${y + 1}`;
+  $('selection-title').textContent = button?.label || 'New button';
   $('button-label').value = button?.label || '';
   $('button-color').value = button?.color || '#59e1c5';
   iconSvgDraft = button?.iconSvg; offIconSvgDraft = button?.offIconSvg; iconTarget = 'on';
@@ -391,8 +431,16 @@ function renderGrid() {
 }
 function renderGridLayout() {
   const tab = activeTab(); const deck = $('deck'); deck.replaceChildren();
-  deck.style.gridTemplateColumns = `repeat(${tab.layout.columns}, minmax(${deckOnly ? '0' : '72px'}, 1fr))`;
+  deck.style.gridTemplateColumns = `repeat(${tab.layout.columns}, minmax(${deckOnly || editor ? '0' : '72px'}, 1fr))`;
   deck.style.gridTemplateRows = deckOnly ? `repeat(${tab.layout.rows}, minmax(0, 1fr))` : '';
+  if (editor) {
+    $('deck-tabpanel').style.setProperty('--editor-columns', tab.layout.columns);
+    $('grid-dimensions').textContent = `${tab.layout.columns} × ${tab.layout.rows}`;
+    $('grid-dimensions').setAttribute('aria-label', `Grid layout: ${tab.layout.columns} columns, ${tab.layout.rows} rows`);
+    $('canvas-tab-name').textContent = tab.name;
+    $('canvas-grid-size').textContent = `${tab.layout.columns} columns · ${tab.layout.rows} rows`;
+    $('canvas-button-count').textContent = `${tab.buttons.length} button${tab.buttons.length === 1 ? '' : 's'}`;
+  }
   for (const { x, y, button } of gridCells(config, activeTabId)) {
     const cell = document.createElement('div'); cell.className = 'deck-cell';
     cell.dataset.x = x; cell.dataset.y = y;
@@ -672,7 +720,31 @@ $('reload').addEventListener('click', async () => {
 window.addEventListener('beforeunload', event => { if (editor && dirty) { event.preventDefault(); event.returnValue = ''; } });
 if (editor) {
   document.title = 'Editor · Tablet Deck';
-  $('mode-label').textContent = 'YOUR DESKTOP WORKSPACE'; $('page-title').textContent = 'A place for every action.';
+  $('page-title').textContent = 'Deck editor';
+  document.querySelector('.brand').append($('page-title'));
+  const actions = $('editor-actions'); actions.prepend($('save-state'));
+  document.querySelector('.top-actions').append(actions);
+  const devices = document.querySelector('.pairing-details'); devices.classList.add('editor-devices');
+  devices.querySelector('summary').textContent = 'Devices';
+  const devicePanel = document.createElement('div'); devicePanel.className = 'device-panel';
+  for (const child of [...devices.children]) if (child.tagName !== 'SUMMARY') devicePanel.append(child);
+  devicePanel.append($('forget')); devices.append(devicePanel);
+  document.querySelector('.top-actions').prepend(devices);
+  const grid = document.createElement('details'); grid.id = 'grid-settings'; grid.className = 'editor-popover';
+  const summary = document.createElement('summary'); summary.id = 'grid-dimensions'; summary.textContent = 'Grid layout'; summary.title = 'Grid layout';
+  grid.append(summary, $('editor-toolbar')); document.querySelector('.tab-strip').append(grid);
+  const stage = document.createElement('div'); stage.className = 'editor-stage';
+  $('deck-tabpanel').before(stage); stage.append($('deck-tabpanel'), $('deck-hint'));
+  const footer = document.createElement('div'); footer.className = 'canvas-footer';
+  for (const id of ['canvas-tab-name', 'canvas-grid-size', 'canvas-button-count']) {
+    const label = document.createElement('span'); label.id = id; footer.append(label);
+  }
+  document.querySelector('.deck-panel').append(footer);
+  for (const button of ['add-tab', 'rename-tab', 'delete-tab', 'resize']) $(button).addEventListener('click', () => { grid.open = false; });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') for (const popup of [grid, devices]) if (popup.open) { popup.open = false; popup.querySelector('summary').focus(); }
+  });
+  $('mode-label').textContent = 'YOUR DESKTOP WORKSPACE';
   $('page-description').textContent = 'Build your deck here. Keep your flow over there.';
   $('editor-actions').hidden = false; $('editor-toolbar').hidden = false; $('tab-actions').hidden = false; $('inspector').hidden = false;
   $('content-layout').classList.add('editing'); actionFields();

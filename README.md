@@ -13,9 +13,9 @@ npm start -- --lan
 ```
 
 1. Keep the terminal running. Open the **private computer editor URL** printed there on the computer.
-2. Click an empty cell. Enter a label, choose a Font Awesome icon, set its accent color, and configure an action.
+2. Click an empty cell. Set its label, icon, accent and position in **Appearance**; configure its shortcut, command or toggle in **Action**.
 3. Click **Add button**, then **Save deck**.
-4. On the tablet, open a **tablet link** printed by the service (also available under **Connect your tablet** in the editor).
+4. On the tablet, open a **tablet link** printed by the service (also available under **Devices** in the editor header).
 5. Tap a button. **Full screen** removes browser chrome where supported.
 
 Use `npm start` without `--lan` for computer-only preview. Default port: **3210**. If the tablet cannot connect, check that the computer firewall permits inbound TCP on that port on your private network; the app does not change firewall settings. Guest networks often block device-to-device connections.
@@ -26,7 +26,7 @@ Use `npm start` without `--lan` for computer-only preview. Default port: **3210*
 
 Keyboard actions require **Linux X11**, a valid `DISPLAY`, and **xdotool on the service’s PATH**. Input goes to the computer’s currently focused window—not to a particular application.
 
-Use the editor’s **modifier buttons** to add/remove modifiers, then type the key name. The **Will send** preview shows the actual X11 combination.
+In the inspector’s **Action** tab, use the editor’s **modifier buttons** to add/remove modifiers, then type the key name. The **Will send** preview shows the actual X11 combination.
 
 | Modifier | Meaning |
 |---|---|
@@ -107,7 +107,7 @@ Existing saved microphone actions keep their original provider/source-pinning ch
 
 The editor offers **Font Awesome only**: custom SVG uploads and emoji input are no longer shown.
 
-In **Button details**, expand **Choose a Font Awesome icon** to browse all **2,163 canonical Font Awesome Free 7.3.1 icon/style choices**: **1,422 Solid**, **169 Regular**, and **572 Brands**. Pro-only icons require a separate license and are not included.
+In **Button details → Appearance**, expand **Choose a Font Awesome icon** to browse all **2,163 canonical Font Awesome Free 7.3.1 icon/style choices**: **1,422 Solid**, **169 Regular**, and **572 Brands**. Pro-only icons require a separate license and are not included.
 
 Search names, aliases or keywords (for example `music`, `terminal`, `home`, or `GitHub`) across the entire catalog, optionally filter by style, and use **Previous / Next** to browse **60 results per page**. The result count shows the full match count; 60 is a display limit, not the catalog size. Click an icon to preview it, then **Add button / Apply changes → Save deck**. New buttons require an icon choice. Selecting an icon alone does not change the saved deck or its actions.
 
@@ -129,7 +129,12 @@ New tablet and preview links open this view by default. If you are already paire
 
 ## Arrange your deck
 
-The desktop editor uses the full window width, with a420–600px details panel that grows with your screen. At960px and below, the panel stacks below the deck and spans the available width. The tablet views keep their existing layout.
+The desktop editor uses a compact header, a centered preview with approximately104px square keys for a standard four-column layout, and a420–520px inspector. Larger grids scale within the preview and scroll when needed rather than stretching keys across the window. At960px and below, the inspector stacks below the deck. The tablet views keep their existing layout.
+
+- **Appearance / Action** separate visual settings from command and shortcut configuration. Keyboard arrows and Home/End navigate these inspector tabs without changing deck tabs.
+- **Add button / Apply changes** and **Delete** stay below the independently scrolling inspector. Required fields automatically reveal their pane and any folded command group before showing a validation error.
+- The **grid dimensions** control beside the deck tabs opens the grid-size settings; **Devices** in the header contains pairing links, device management and **Forget pairing**. Escape closes these popovers.
+- Toggle state/action/optional-Off commands have expandable groups; the existing verification rules and independent On/Off icons are unchanged.
 
 - Click a populated cell to edit its button, then **Apply changes**.
 - Drag buttons to empty cells; dropping onto another button swaps them.
@@ -142,7 +147,7 @@ An applied button draft is separate from unsaved text in the inspector: click **
 
 ## Manage paired devices
 
-In the computer editor, expand **Connect your tablet**:
+In the computer editor header, open **Devices**:
 
 - The initial **Tablet** device has its own saved connection links.
 - Enter a name and click **Add device** to issue a separate credential (up to 16 devices).
@@ -163,7 +168,7 @@ The app includes original SVG artwork plus 192px and 512px PNG launcher icons. I
 - The editor requires a separate secret **and** a loopback connection using `127.0.0.1` or `localhost`. Tablet credentials cannot read command definitions or change configuration.
 - The tablet sends a button ID and, for toggles only, a desired `on` boolean—never an executable, audio target ID or arbitrary command payload. Paired devices may read the current configured microphone's name/mute state and explicitly mute/unmute it.
 - Pairing links are bearer secrets. They are stripped from the address bar after loading and stored in browser local storage. Anyone with access to that browser profile may recover them.
-- Pairing survives service restarts. Each named device has a separate token; revoke it from **Connect your tablet** in the computer editor to deny subsequent requests. Revoking does not undo an action already running. **Forget pairing** clears only that browser’s saved token and does not revoke a copied link.
+- Pairing survives service restarts. Each named device has a separate token; revoke it from **Devices** in the computer editor to deny subsequent requests. Revoking does not undo an action already running. **Forget pairing** clears only that browser’s saved token and does not revoke a copied link.
 - Run `npm run links` in this project to recover the saved editor and device links without starting another server. Add `-- --port 1234` or `-- --data-dir path` if using nondefault settings.
 - The app stores button configuration in `.tablet-deck/config.json` and private credentials in `.tablet-deck/pairing.json`. Credentials must remain owner-only (mode 600); malformed or public credential files fail closed rather than resetting tokens. Back up the directory privately: it contains command arguments and bearer secrets.
 - Upgrading from the original runtime-only credentials requires one final re-pair. Existing buttons/actions are unchanged. Afterward, restarting no longer requires new links.
