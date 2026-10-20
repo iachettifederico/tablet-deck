@@ -20,6 +20,16 @@ npm start -- --lan
 
 Use `npm start` without `--lan` for computer-only preview. Default port: **3210**. If the tablet cannot connect, check that the computer firewall permits inbound TCP on that port on your private network; the app does not change firewall settings. Guest networks often block device-to-device connections.
 
+## Configure buttons with AI
+
+This repository includes the [`deck-buttons` skill](.agents/skills/deck-buttons/SKILL.md). In Pi, run `/reload` after adding it to an existing session; project skills are discovered automatically on subsequent starts. Then describe the outcome, for example:
+
+- “Add a calculator button to Main.”
+- “Change Screenshot's icon to a camera without changing its command.”
+- “Create a microphone toggle on Audio.”
+
+To select the skill explicitly, use `/skill:deck-buttons` followed by your request. It inspects the saved deck, asks only necessary questions about ambiguous targets or behavior, and uses the authenticated editor API to save/read back authorized changes. It preserves unrelated controls and does not activate buttons to test them. The skill includes a [workflow and focused question prompts](.agents/skills/deck-buttons/references/workflow.md); no app installation, service restart, or configuration change occurs merely by loading it.
+
 ## Actions
 
 ### Send a keyboard shortcut
