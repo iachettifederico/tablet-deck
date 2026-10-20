@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Tablet Deck — illuminated control pad</title>
+  <defs>
+    <linearGradient id="base" x2=".8" y2="1"><stop stop-color="#263e40"/><stop offset="1" stop-color="#101719"/></linearGradient>
+    <linearGradient id="key" x2=".8" y2="1"><stop stop-color="#42645f"/><stop offset="1" stop-color="#253f3e"/></linearGradient>
+    <linearGradient id="active" x2=".4" y2="1"><stop stop-color="#ffdda0"/><stop offset="1" stop-color="#efa95e"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#base)"/>
+  <rect x="34" y="34" width="444" height="444" rx="84" fill="none" stroke="#51766d" stroke-opacity=".5" stroke-width="3"/>
+  <g fill="url(#key)" stroke="#6a9c8e" stroke-width="2">
+    <rect x="82" y="92" width="98" height="98" rx="23"/><rect x="207" y="92" width="98" height="98" rx="23"/>
+    <rect x="82" y="217" width="98" height="98" rx="23"/><rect x="207" y="217" width="98" height="98" rx="23"/><rect x="332" y="217" width="98" height="98" rx="23"/>
+    <rect x="82" y="342" width="98" height="98" rx="23"/><rect x="207" y="342" width="98" height="98" rx="23"/><rect x="332" y="342" width="98" height="98" rx="23"/>
+  </g>
+  <rect x="332" y="78" width="98" height="98" rx="23" fill="#0a1011" transform="translate(0 12)"/>
+  <rect x="332" y="78" width="98" height="98" rx="23" fill="url(#active)" stroke="#ffe5af" stroke-width="2"/>
+  <path d="M388 96 358 131h22l-8 26 32-38h-23z" fill="#493a29"/>
+  <g stroke="#70e7c6" stroke-width="6" stroke-linecap="round"><path d="M119 174h24m101 0h24M119 299h24m101 0h24m101 0h24M119 424h24m101 0h24m101 0h24"/></g>
+</svg>

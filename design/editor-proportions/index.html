@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#101719">
+  <title>Tablet Deck · Editor design preview</title>
+  <link rel="icon" href="assets/brand.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="preview.mjs"></script>
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand"><img src="assets/brand.svg" alt="" width="32" height="32"><strong>Tablet Deck</strong><span class="brand-divider" aria-hidden="true">/</span><h1>Deck editor</h1></div>
+    <div class="app-actions"><span class="preview-badge">Design preview</span><button class="secondary" data-preview-notice="Device connections are unchanged. This is a visual preview.">Devices</button><button class="primary" data-preview-notice="Nothing was saved. This preview is separate from your real deck.">Save deck</button></div>
+  </header>
+  <main class="workspace">
+    <section class="canvas-panel" aria-label="Deck layout preview">
+      <header class="canvas-toolbar">
+        <nav class="deck-tabs" aria-label="Example deck tabs"><button class="deck-tab" aria-current="page">Main</button><button class="deck-tab">Audio</button><button class="deck-tab">Work</button></nav>
+        <button class="add-tab" aria-label="Add tab" data-preview-notice="Tab management stays available in the final editor. This draft focuses on proportions.">+</button>
+        <span class="toolbar-divider" aria-hidden="true"></span><button class="layout-control" data-preview-notice="The existing per-tab grid controls will be retained.">4 × 3 <span>Grid layout</span></button>
+        <button class="more-control" aria-label="Tab options" data-preview-notice="Rename and delete will be grouped here in the working editor.">•••</button>
+      </header>
+      <div class="canvas-stage">
+        <div class="preview-caption"><span class="small-dot" aria-hidden="true"></span> Desktop editing preview <span class="caption-line" aria-hidden="true"></span></div>
+        <div class="deck-frame"><div id="preview-grid" class="preview-grid" aria-label="Example controls; selecting a key edits the preview only"></div></div>
+        <p class="canvas-hint">Select a key to edit its appearance or action.</p>
+      </div>
+      <footer class="canvas-footer"><span><strong id="tab-caption">Main</strong><span class="footer-separator">/</span>4 columns · 3 rows</span><span>Sample controls · nothing runs</span></footer>
+    </section>
+    <aside class="inspector" aria-label="Button editor preview">
+      <header class="inspector-heading"><div><p class="section-label">Button details</p><h2 id="selection-title">Terminal</h2></div><span id="cell-position" class="position-chip">Column 1 · Row 1</span></header>
+      <div class="inspector-tabs" role="tablist" aria-label="Button settings"><button id="appearance-tab" role="tab" aria-selected="true" aria-controls="appearance-panel">Appearance</button><button id="action-tab" role="tab" aria-selected="false" aria-controls="action-panel" tabindex="-1">Action</button></div>
+      <form id="preview-form" class="inspector-body">
+        <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab">
+          <div class="field"><label for="label">Button label</label><input id="label" value="Terminal" maxlength="60" placeholder="Name your button"></div>
+          <div class="section-heading"><h3>Icon & accent</h3><span>Font Awesome</span></div>
+          <div class="appearance-overview"><div class="selected-icon"><img id="selected-icon" alt="" width="32" height="32"></div><div class="icon-description"><strong id="icon-name">Terminal</strong><span>Solid · local artwork</span></div><label class="color-control" for="accent"><span>Accent</span><input id="accent" type="color" value="#59e1c5"></label></div>
+          <div class="field"><label for="icon-search">Choose an icon</label><input id="icon-search" type="search" placeholder="Search this sample selection…" autocomplete="off"></div>
+          <div id="icon-options" class="icon-options" role="group" aria-label="Sample icon choices"></div>
+          <p class="field-help">A small sample for the draft. The full local icon library stays in the working editor. <a href="assets/LICENSE-fontawesome.txt">Font Awesome Free 7.3.1 · CC BY 4.0</a>.</p>
+          <div class="section-heading"><h3>Position</h3><span>On this tab</span></div>
+          <div class="field-row"><div class="field"><label for="column">Column</label><input id="column" type="number" min="1" max="4" value="1" readonly></div><div class="field"><label for="row">Row</label><input id="row" type="number" min="1" max="3" value="1" readonly></div></div>
+          <p class="field-help">Square keys keep the layout readable without filling the whole canvas.</p>
+        </section>
+        <section id="action-panel" role="tabpanel" aria-labelledby="action-tab" hidden>
+          <div class="field"><label for="action-type">Action type</label><select id="action-type"><option value="keys">Keyboard shortcut</option><option value="command">Run a command</option><option value="toggle">Toggle</option></select></div>
+          <div id="shortcut-fields"><div class="section-heading"><h3>Shortcut</h3><span>Sample binding</span></div><div class="modifier-options" aria-label="Example modifiers"><span class="modifier active">Super</span><span class="modifier">Ctrl</span><span class="modifier">Alt</span><span class="modifier">Shift</span></div><div class="field"><label for="keys">Key combination</label><input id="keys" value="super+Return" spellcheck="false"></div><p class="shortcut-example">Will send <kbd>Super</kbd><span>+</span><kbd>Return</kbd></p></div>
+          <div id="command-fields" hidden><div class="field"><label for="executable">Executable</label><input id="executable" placeholder="Your configured application" spellcheck="false"></div><div class="field"><label for="arguments">Arguments <span class="label-detail">JSON array</span></label><textarea id="arguments" rows="3" spellcheck="false">[]</textarea></div></div>
+          <div id="toggle-fields" hidden><p class="field-help">Read actual state, run the action, then verify the result. Existing toggle behavior stays unchanged.</p><div class="field-row"><div class="field"><label for="on-label">On label</label><input id="on-label" value="On"></div><div class="field"><label for="off-label">Off label</label><input id="off-label" value="Off"></div></div><details class="command-section" open><summary>State-check command <span>Read state</span></summary><label for="state-command">Executable</label><input id="state-command" placeholder="Your state-check command"><label for="state-args">Arguments (JSON array)</label><textarea id="state-args" rows="2">[]</textarea><p class="field-help">Must exit 0 and print on or off. Only trusted read-only checks.</p></details><details class="command-section"><summary>Toggle command <span>Change state</span></summary><label for="toggle-command">Executable</label><input id="toggle-command" placeholder="Your toggle command"><label for="toggle-args">Arguments (JSON array)</label><textarea id="toggle-args" rows="2">[]</textarea></details><details class="command-section"><summary>Turn off command <span>Optional</span></summary><label for="off-command">Executable</label><input id="off-command" placeholder="Leave empty for one-command toggles"><label for="off-args">Arguments (JSON array)</label><textarea id="off-args" rows="2">[]</textarea></details></div>
+          <details class="context-help"><summary>How actions work</summary><p>Only the selected action's fields are shown. The final editor retains shortcut helpers, command safety notes, state checks, and independent On/Off icons.</p><p>This draft never runs a command or connects to the deck service.</p></details>
+        </section>
+      </form>
+      <footer class="inspector-footer"><button class="danger" data-preview-notice="Nothing was deleted. This is a design preview.">Delete</button><button class="primary" id="apply-preview">Apply to preview</button></footer>
+    </aside>
+  </main>
+  <footer class="preview-footer"><span>Visual draft · sample data · no real actions or saves</span><span>Desktop editor only. Tablet view stays unchanged.</span></footer>
+  <p id="notice" class="notice" role="status" hidden></p>
+</body>
+</html>
