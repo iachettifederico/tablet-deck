@@ -22,6 +22,6 @@ All output is explicitly sample text. Long output is height-bounded in compact s
 
 ## Scope and next step
 
-The existing production interface and backend are untouched by this draft. Design skill Checkpoint 1 is approved; Checkpoint 2 requires visual approval before integration. See [feature tasks](../../odd/tasks/command-slot-content.md) and [design tokens/assets](brand-spec.md).
+The existing production interface and backend are untouched by this draft. Design skill Checkpoint 1 is approved; Checkpoint 2 requires visual approval before integration. See [design tokens/assets](brand-spec.md).
 
 Font Awesome artwork is copied from the existing local catalog; see [the project notices](../../THIRD_PARTY_NOTICES.md) and [license](../../public/fontawesome/LICENSE.txt). No fonts, scripts, icons or services are loaded from a CDN.

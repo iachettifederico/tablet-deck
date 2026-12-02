@@ -299,3 +299,7 @@ Saved single-grid decks remain schema version 1 until an editor explicitly saves
 Actions and button identities are independent of placement. The renderer dispatches by layout type; only `grid` is accepted today. A future freeform or panel layout can reuse execution and pairing. USB transport, native Android packaging, and HTTPS are deferred. A connected USB cable alone does not provide an application data channel.
 
 Generic one/two-command toggles and display labels are implemented; reported state is separate from persisted layout/action configuration. Later roadmap (not implemented): sliders and richer computer-to-tablet state such as currently playing music and recent notifications. Keep control interactions separate from reported state so future widgets can both send input and display updates.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Bundled Font Awesome Free icons are licensed CC BY 4.0; see [third-party notices](THIRD_PARTY_NOTICES.md).
