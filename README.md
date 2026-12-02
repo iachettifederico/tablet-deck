@@ -4,13 +4,42 @@ Turn an Android tablet into a personal computer control surface. Create buttons 
 
 **First version:** browser-based, Wi-Fi-first, Linux Wayland or X11 host. No Android build, runtime npm dependencies, cloud account, or USB debugging required. Font Awesome is a pinned development-only asset source; the generated catalog ships with the app. Includes a custom illuminated control-pad icon.
 
-## Start here
+## Quickstart
 
-You need **Node.js 22+**, a tablet browser, and both devices on the same **trusted private network**.
+You need **Node.js 22+**, a tablet browser, and both devices on the same **trusted private network**. There are no runtime dependencies, so `npm install` is not required to run it.
 
 ```sh
+git clone https://github.com/iachettifederico/tablet-deck.git
+cd tablet-deck
 npm start -- --lan
 ```
+
+The service prints your private links (tokens shortened here; your address will differ):
+
+```text
+Tablet Deck
+
+Computer editor (private):
+  http://127.0.0.1:3210/editor#token=<secret>
+
+Tablet — computer preview:
+  http://127.0.0.1:3210/deck#token=<secret>
+  http://192.168.1.20:3210/deck#token=<secret>
+
+Trusted Wi-Fi only: HTTP is unencrypted. Do not expose this port to the internet.
+
+Keep this process running. Ctrl+C stops the service.
+```
+
+| Link | Open it on | Purpose |
+|---|---|---|
+| `127.0.0.1:3210/editor` | The computer | Create, arrange and save buttons |
+| `127.0.0.1:3210/deck` | The computer | Preview the deck the tablet sees |
+| `<your-lan-address>:3210/deck` | The tablet | Tap buttons over Wi-Fi |
+
+The `#token=` part pairs the browser; treat each link like a password. Lost them? Run `npm run links` to print the saved links again without starting a second server.
+
+### Your first button
 
 1. Keep the terminal running. Open the **private computer editor URL** printed there on the computer.
 2. Click an empty cell. Set its label, icon, accent and position in **Appearance**; configure command-generated text in **Content** when needed, and its shortcut, command or toggle in **Action**.
@@ -38,12 +67,12 @@ Keyboard actions require **wtype** on Wayland (used whenever `WAYLAND_DISPLAY` i
 
 In the inspector’s **Action** tab, use the editor’s **modifier buttons** to add/remove modifiers, then type the key name. The **Will send** preview shows the actual key combination.
 
-| Modifier | Meaning |
-|---|---|
+| Modifier         | Meaning                                                   |
+|------------------|-----------------------------------------------------------|
 | `super` / `$mod` | Super / Windows key; `$mod` is fixed to Super in this app |
-| `ctrl` | Control |
-| `alt` | Alt |
-| `shift` | Shift |
+| `ctrl`           | Control                                                   |
+| `alt`            | Alt                                                       |
+| `shift`          | Shift                                                     |
 
 `$mod+ret` is accepted and saved as **`super+Return`**. `ret` means Return (Enter). This sends a key combination, not a terminal-launch command: it opens a terminal only if your window manager binds Super+Return to one. The app does not read your i3 configuration or change its bindings.
 
@@ -61,11 +90,11 @@ This command may download packages and requires flakes to be enabled. Alternativ
 
 Enter the **executable** and a **JSON array of string arguments** separately:
 
-| Purpose | Executable | Arguments |
-|---|---|---|
-| Open a website | `xdg-open` | `["https://example.com"]` |
+| Purpose         | Executable                 | Arguments                          |
+|-----------------|----------------------------|------------------------------------|
+| Open a website  | `xdg-open`                 | `["https://example.com"]`          |
 | Run your script | `/absolute/path/to/script` | `["argument one", "argument two"]` |
-| Harmless test | `printf` | `["Hello from Tablet Deck\\n"]` |
+| Harmless test   | `printf`                   | `["Hello from Tablet Deck\\n"]`    |
 
 There is **no implicit shell**: `;`, `$()`, pipes, and redirection are literal argument characters.
 
@@ -98,12 +127,12 @@ An older running host may not advertise `slot-content`; the editor keeps ordinar
 
 Choose **Action → Toggle**. Configure each command as an executable and a JSON array of string arguments:
 
-| Field | Meaning |
-|---|---|
-| State-check command | Exit **0** and print lowercase **`on`** or **`off`**; surrounding whitespace is ignored |
-| First action command | With no Off command: toggle. With an Off command: turn On |
-| Turn off command (optional) | Adding this makes the first command On, and this second command Off |
-| On label / Off label | Display text only; default **On** / **Off**, for example Live/Muted or Enabled/Disabled |
+| Field                       | Meaning                                                                                 |
+|-----------------------------|-----------------------------------------------------------------------------------------|
+| State-check command         | Exit **0** and print lowercase **`on`** or **`off`**; surrounding whitespace is ignored |
+| First action command        | With no Off command: toggle. With an Off command: turn On                               |
+| Turn off command (optional) | Adding this makes the first command On, and this second command Off                     |
+| On label / Off label        | Display text only; default **On** / **Off**, for example Live/Muted or Enabled/Disabled |
 
 There is no target restriction: control any host-accessible binary state. Tools/scripts must exist on the computer. Labels never change the state protocol: even if the On label is Live, the state command must print `on`, not `Live`. Failed commands, missing executables, timeouts and other output mean **Unavailable**, not Off. Unknown state prevents actions.
 
@@ -209,14 +238,14 @@ npm start -- --help
 npm start -- --lan --port 3210 --data-dir .tablet-deck
 ```
 
-| Option | Default | Meaning |
-|---|---|---|
-| `--lan` | Off | Listen on all IPv4 interfaces rather than loopback only |
-| `--port <number>` | `3210` | TCP port, 1–65535 |
-| `--data-dir <path>` | `.tablet-deck` | Configuration location, relative to the starting directory |
-| `--links` | Off | Print saved connection links and exit; never creates missing credentials |
-| `--quiet` | Off | Suppress secret startup links, for service/journal use |
-| `--help` | — | Print help and exit |
+| Option              | Default        | Meaning                                                                  |
+|---------------------|----------------|--------------------------------------------------------------------------|
+| `--lan`             | Off            | Listen on all IPv4 interfaces rather than loopback only                  |
+| `--port <number>`   | `3210`         | TCP port, 1–65535                                                        |
+| `--data-dir <path>` | `.tablet-deck` | Configuration location, relative to the starting directory               |
+| `--links`           | Off            | Print saved connection links and exit; never creates missing credentials |
+| `--quiet`           | Off            | Suppress secret startup links, for service/journal use                   |
+| `--help`            | —              | Print help and exit                                                      |
 
 Stop a manually started process with **Ctrl+C**. Startup is manual unless you explicitly install the user service below. No command changes firewall/network configuration.
 
@@ -231,15 +260,15 @@ On this Linux Wayland or X11 systemd setup, the optional user service starts wit
    nix build nixpkgs#wtype --out-link .tablet-deck/wtype
    nix build nixpkgs#xdotool --out-link .tablet-deck/xdotool
    ```
-3. Inspect the proposed unit (no installation):
+   3. Inspect the proposed unit (no installation):
    ```sh
    npm run service:preview
    ```
-4. Explicitly install, enable and start it:
+   4. Explicitly install, enable and start it:
    ```sh
    npm run service:install
    ```
-5. Recover your saved links with `npm run links` and pair once after upgrading from the original runtime-only version.
+   5. Recover your saved links with `npm run links` and pair once after upgrading from the original runtime-only version.
 
 The installer writes `$XDG_CONFIG_HOME/systemd/user/tablet-deck.service` (normally `~/.config/systemd/user/tablet-deck.service`) and enables it under `graphical-session.target.wants`. It never overwrites a different existing unit. It captures the current executable search path, adds the project-rooted wtype and xdotool, and uses the managed Node location found on PATH. Keep the project and `.tablet-deck/xdotool` link in place. No package fetch occurs during login.
 
@@ -284,17 +313,17 @@ Saved single-grid decks remain schema version 1 until an editor explicitly saves
 
 ## Architecture and next steps
 
-| Boundary | Location | Responsibility |
-|---|---|---|
-| Host service | `src/server.mjs` | Authentication, validation, persistence, action execution |
-| Toggle state | `src/command-toggles.mjs`, `public/toggles.mjs` | Bounded per-action probes, one/two commands, verified state and display labels |
-| Legacy microphone | `src/microphone.mjs` | Compatibility for original saved presets without automatic migration |
-| Command line | `src/cli.mjs` | Local/LAN binding, quiet startup and saved connection links |
-| Pairing authority | `src/pairing.mjs` | Private persistent per-device credentials, atomic updates and revocation |
-| Login startup | `src/user-service.mjs`, `src/service.mjs`, `scripts/install-service.mjs` | Session discovery and explicit user-service installation |
-| Grid model | `public/model.mjs` | Placement, swaps, resize, button/action relationships |
-| Browser client | `public/app.mjs` | Desktop editor and tablet controls |
-| Visual identity | `public/icon.svg`, `public/icon-*.png` | Custom control-pad artwork |
+| Boundary          | Location                                                                 | Responsibility                                                                 |
+|-------------------|--------------------------------------------------------------------------|--------------------------------------------------------------------------------|
+| Host service      | `src/server.mjs`                                                         | Authentication, validation, persistence, action execution                      |
+| Toggle state      | `src/command-toggles.mjs`, `public/toggles.mjs`                          | Bounded per-action probes, one/two commands, verified state and display labels |
+| Legacy microphone | `src/microphone.mjs`                                                     | Compatibility for original saved presets without automatic migration           |
+| Command line      | `src/cli.mjs`                                                            | Local/LAN binding, quiet startup and saved connection links                    |
+| Pairing authority | `src/pairing.mjs`                                                        | Private persistent per-device credentials, atomic updates and revocation       |
+| Login startup     | `src/user-service.mjs`, `src/service.mjs`, `scripts/install-service.mjs` | Session discovery and explicit user-service installation                       |
+| Grid model        | `public/model.mjs`                                                       | Placement, swaps, resize, button/action relationships                          |
+| Browser client    | `public/app.mjs`                                                         | Desktop editor and tablet controls                                             |
+| Visual identity   | `public/icon.svg`, `public/icon-*.png`                                   | Custom control-pad artwork                                                     |
 
 Actions and button identities are independent of placement. The renderer dispatches by layout type; only `grid` is accepted today. A future freeform or panel layout can reuse execution and pairing. USB transport, native Android packaging, and HTTPS are deferred. A connected USB cable alone does not provide an application data channel.
 
