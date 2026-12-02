@@ -1,7 +1,7 @@
 ---
 name: deck-buttons
 description: "Trigger: create buttons or slots, update buttons or slots, add a button or slot, edit a deck button or slot, calculator button, shortcut button, toggle button. Configure Tablet Deck controls from natural-language requests."
-license: Apache-2.0
+license: MIT
 metadata:
   author: tablet-deck
   version: "1.0"
