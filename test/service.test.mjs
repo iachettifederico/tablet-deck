@@ -11,6 +11,8 @@ test('service discovers the active X11 display without inheriting a terminal DIS
   assert.equal(env.DISPLAY, ':2'); assert.equal(env.XAUTHORITY, '/example/.Xauthority');
   assert.equal(sessionEnvironment({ DISPLAY: ':7', PATH: '/bin' }, () => { throw Error('must not query'); }).DISPLAY, ':7');
   assert.throws(() => sessionEnvironment({}, runWithSession('8', 'Type=wayland\nDisplay=\n')), /active X11/);
+  const wayland = sessionEnvironment({ WAYLAND_DISPLAY: 'wayland-1', PATH: '/bin' }, () => { throw Error('must not query'); });
+  assert.equal(wayland.WAYLAND_DISPLAY, 'wayland-1'); assert.equal(wayland.DISPLAY, undefined);
   assert.throws(() => sessionEnvironment({}, () => ({ status: 1, stdout: '', stderr: '' })), /active X11/);
 });
 
@@ -20,7 +22,7 @@ test('unit starts at graphical login, uses rooted tools, and cannot log pairing 
   assert.match(unit, /PartOf=graphical-session\.target/); assert.match(unit, /WantedBy=graphical-session\.target/);
   assert.match(unit, /After=graphical-session-pre\.target/); assert.doesNotMatch(unit, /After=graphical-session\.target/);
   assert.match(unit, /Restart=on-failure/); assert.match(unit, /--quiet/); assert.match(unit, /StandardOutput=null/);
-  assert.match(unit, /\.tablet-deck\/xdotool\/bin/); assert.doesNotMatch(unit, /#token=|DISPLAY=:0/);
+  assert.match(unit, /\.tablet-deck\/xdotool\/bin/); assert.match(unit, /\.tablet-deck\/wtype\/bin/); assert.doesNotMatch(unit, /#token=|DISPLAY=:0/);
   const file = join(dir, 'tablet-deck.service'); await writeFile(file, unit);
   const verified = spawnSync('systemd-analyze', ['--user', 'verify', file], { encoding: 'utf8' });
   assert.equal(verified.status, 0, verified.stderr); assert.equal(verified.stdout, ''); assert.equal(verified.stderr, '');

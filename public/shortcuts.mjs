@@ -7,7 +7,7 @@ export const MODIFIERS = [
 
 const invalid = () => new Error('Use key names joined with +, for example $mod+ret or ctrl+alt+t.');
 
-// Shared by the editor and host: aliases cannot bypass the X11-only grammar.
+// Shared by the editor and host: aliases cannot bypass the keysym-only grammar.
 export function normalizeShortcut(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 150) throw invalid();
   const parts = value.trim().split('+').map(part => part === '$mod' ? 'super' : part === 'ret' ? 'Return' : part);

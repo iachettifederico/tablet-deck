@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { networkInterfaces } from 'node:os';
 import { spawn } from 'node:child_process';
 import { normalizeShortcut } from '../public/shortcuts.mjs';
+import { validateButtonPlacement } from '../public/model.mjs';
+import { normalizeSlotContent } from '../public/content.mjs';
 import { openPairing, pairingLinks } from './pairing.mjs';
 import { validateSvgDataUrl } from '../public/icons.mjs';
 import { createMicrophone } from './microphone.mjs';
 import { createCommandToggles } from './command-toggles.mjs';
+import { createCommandContent } from './command-content.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const assets = new Map([
@@ -19,6 +22,8 @@ const assets = new Map([
   ['/deck', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/model.mjs', ['model.mjs', 'text/javascript; charset=utf-8']],
+  ['/content.mjs', ['content.mjs', 'text/javascript; charset=utf-8']],
+  ['/content-view.mjs', ['content-view.mjs', 'text/javascript; charset=utf-8']],
   ['/tabs.mjs', ['tabs.mjs', 'text/javascript; charset=utf-8']],
   ['/swipes.mjs', ['swipes.mjs', 'text/javascript; charset=utf-8']],
   ['/shortcuts.mjs', ['shortcuts.mjs', 'text/javascript; charset=utf-8']],
@@ -69,20 +74,24 @@ export function validateConfig(value) {
   const buttonIds = new Set();
   const normalizeButtons = (buttons, layout) => {
     if (!Array.isArray(buttons)) invalid();
-    const cells = new Set();
-    return buttons.map(button => {
+    const normalized = buttons.map(button => {
       if (!plain(button) || !id(button.id) || buttonIds.has(button.id) || !text(button.label, 60) || !text(button.icon, 12) || !/^#[a-fA-F0-9]{6}$/.test(button.color) || !actionIds.has(button.actionId)) invalid();
       if (['onLabel', 'offLabel'].some(key => Object.hasOwn(button, key) && !text(button[key], 60))) invalid();
       if (!Number.isInteger(button.x) || !Number.isInteger(button.y) || button.x < 0 || button.y < 0 || button.x >= layout.columns || button.y >= layout.rows) invalid();
+      for (const field of ['colSpan', 'rowSpan']) if (Object.hasOwn(button, field) && (!Number.isInteger(button[field]) || button[field] < 1 || button[field] > 8)) invalid();
       for (const field of ['iconSvg', 'offIconSvg']) if (Object.hasOwn(button, field)) {
         try { validateSvgDataUrl(button[field]); } catch { invalid(); }
       }
-      const cell = `${button.x},${button.y}`;
-      if (cells.has(cell)) invalid();
-      buttonIds.add(button.id); cells.add(cell);
-      const { id: buttonId, label, icon, iconSvg, offIconSvg, color, x, y, actionId, onLabel, offLabel } = button;
-      return { id: buttonId, label, icon, color, x, y, actionId, ...(iconSvg === undefined ? {} : { iconSvg }), ...(offIconSvg === undefined ? {} : { offIconSvg }), ...(onLabel === undefined ? {} : { onLabel }), ...(offLabel === undefined ? {} : { offLabel }) };
+      let content;
+      if (Object.hasOwn(button, 'content')) {
+        try { content = normalizeSlotContent(button.content); } catch { invalid(); }
+      }
+      buttonIds.add(button.id);
+      const { id: buttonId, label, icon, iconSvg, offIconSvg, color, x, y, actionId, onLabel, offLabel, colSpan, rowSpan } = button;
+      return { id: buttonId, label, icon, color, x, y, actionId, ...(iconSvg === undefined ? {} : { iconSvg }), ...(offIconSvg === undefined ? {} : { offIconSvg }), ...(onLabel === undefined ? {} : { onLabel }), ...(offLabel === undefined ? {} : { offLabel }), ...(colSpan === undefined ? {} : { colSpan }), ...(rowSpan === undefined ? {} : { rowSpan }), ...(content === undefined ? {} : { content }) };
     });
+    try { validateButtonPlacement(layout, normalized); } catch { invalid(); }
+    return normalized;
   };
   if (value.schemaVersion === 1) {
     const layout = normalizeLayout(value.layout);
@@ -145,11 +154,23 @@ async function launchCommand(action, commandEnv) {
   });
 }
 
+const WTYPE_MODIFIERS = { super: 'logo', ctrl: 'ctrl', control: 'ctrl', alt: 'alt', shift: 'shift' };
+
+// wtype holds modifiers with -M/-m and taps the remaining keysyms with -k.
+function wtypeArgs(keys) {
+  const parts = keys.split('+');
+  const modifiers = parts.map(part => WTYPE_MODIFIERS[part.toLowerCase()]).filter(Boolean);
+  const taps = parts.filter(part => !WTYPE_MODIFIERS[part.toLowerCase()]);
+  return [...modifiers.flatMap(m => ['-M', m]), ...taps.flatMap(k => ['-k', k]), ...modifiers.reverse().flatMap(m => ['-m', m])];
+}
+
 async function execute(action, { timeoutMs, commandEnv }) {
   const keyboard = action.type === 'keys';
-  if (keyboard && !commandEnv.DISPLAY) throw problem(422, 'Keyboard input requires xdotool and an X11 session.');
-  const executable = keyboard ? 'xdotool' : action.executable;
-  const args = keyboard ? ['key', '--clearmodifiers', action.keys] : action.args;
+  const wayland = keyboard && Boolean(commandEnv.WAYLAND_DISPLAY);
+  const keyboardError = wayland ? 'Keyboard input on Wayland requires wtype.' : 'Keyboard input requires xdotool and an X11 session.';
+  if (keyboard && !wayland && !commandEnv.DISPLAY) throw problem(422, keyboardError);
+  const executable = keyboard ? (wayland ? 'wtype' : 'xdotool') : action.executable;
+  const args = keyboard ? (wayland ? wtypeArgs(action.keys) : ['key', '--clearmodifiers', action.keys]) : action.args;
   await new Promise((resolve, reject) => {
     const child = spawn(executable, args, { shell: false, detached: true, env: commandEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let failure; let bytes = 0;
@@ -164,7 +185,7 @@ async function execute(action, { timeoutMs, commandEnv }) {
     child.stdout.on('data', consume); child.stderr.on('data', consume);
     child.on('error', error => {
       clearTimeout(timer);
-      reject(problem(422, keyboard ? 'Keyboard input requires xdotool and an X11 session.' : error.code === 'ENOENT' ? 'Executable not found on the computer.' : 'Unable to start action.'));
+      reject(problem(422, keyboard ? keyboardError : error.code === 'ENOENT' ? 'Executable not found on the computer.' : 'Unable to start action.'));
     });
     child.on('close', code => {
       clearTimeout(timer);
@@ -175,19 +196,22 @@ async function execute(action, { timeoutMs, commandEnv }) {
   });
 }
 
-export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-deck'), adminToken, deviceToken, pairing, addresses = localAddresses, timeoutMs = 10000, commandEnv = process.env, microphoneTimeoutMs = 1500, microphoneCacheMs = 750, toggleProbeTimeoutMs = 1500, toggleCacheMs = 750 } = {}) {
+export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-deck'), adminToken, deviceToken, pairing, addresses = localAddresses, timeoutMs = 10000, commandEnv = process.env, microphoneTimeoutMs = 1500, microphoneCacheMs = 750, toggleProbeTimeoutMs = 1500, toggleCacheMs = 750, contentTimeoutMs = 1500, contentOutputLimit = 16 * 1024, contentConcurrency = 8, contentClock } = {}) {
   pairing ||= openPairing({ dataDir, adminToken, deviceToken });
   const configPath = join(dataDir, 'config.json');
   let config = existsSync(configPath) ? validateConfig(JSON.parse(readFileSync(configPath, 'utf8'))) : initialConfig();
   let running = false;
   const microphone = createMicrophone({ commandEnv, timeoutMs: microphoneTimeoutMs, cacheMs: microphoneCacheMs });
   const toggles = createCommandToggles({ commandEnv, timeoutMs, probeTimeoutMs: toggleProbeTimeoutMs, cacheMs: toggleCacheMs });
+  const commandContent = createCommandContent({ commandEnv, timeoutMs: contentTimeoutMs, outputLimit: contentOutputLimit, concurrency: contentConcurrency, ...(contentClock ? { clock: contentClock } : {}) });
   toggles.configure(config.actions);
+  commandContent.configure(config);
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('X-Tablet-Deck-Capabilities', 'button-spans,slot-content,slot-content-font-size');
     try {
       const host = req.headers.host || '';
       const hostname = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
@@ -229,17 +253,30 @@ export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-
             const temporary = `${configPath}.tmp`;
             writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
             renameSync(temporary, configPath);
-            config = next; toggles.configure(config.actions);
+            config = next; toggles.configure(config.actions); commandContent.configure(config);
             return send(res, 200, config);
           }
         }
         if (req.method === 'GET' && url.pathname === '/api/deck') {
-          const publicButton = ({ actionId, ...button }) => ({ ...button, ...(config.actions.find(action => action.id === actionId)?.type === 'toggle' ? { control: 'toggle' } : {}) });
+          const publicButton = ({ actionId, content, ...button }) => ({ ...button, ...(content === undefined ? {} : { content: { type: content.type, refreshSeconds: content.refreshSeconds, ...(Object.hasOwn(content, 'showIcon') ? { showIcon: content.showIcon } : {}), ...(Object.hasOwn(content, 'iconPosition') ? { iconPosition: content.iconPosition } : {}), ...(Object.hasOwn(content, 'fontSize') ? { fontSize: content.fontSize } : {}) } }), ...(config.actions.find(action => action.id === actionId)?.type === 'toggle' ? { control: 'toggle' } : {}) });
           if (config.schemaVersion === 1) {
             const { schemaVersion, revision, layout, buttons } = config;
             return send(res, 200, { schemaVersion, revision, layout, buttons: buttons.map(publicButton) });
           }
           return send(res, 200, { schemaVersion: 2, revision: config.revision, tabs: config.tabs.map(({ id, name, layout, buttons }) => ({ id, name, layout, buttons: buttons.map(publicButton) })) });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/content') {
+          const snapshot = config;
+          const tabs = snapshot.schemaVersion === 2 ? snapshot.tabs : [{ id: 'main', buttons: snapshot.buttons }];
+          const requested = url.searchParams.get('tab');
+          const selected = requested === null ? tabs : (() => {
+            const tab = tabs.find(item => item.id === requested);
+            if (!tab) throw problem(404, 'Tab not found.');
+            return [tab];
+          })();
+          const buttons = selected.flatMap(tab => tab.buttons).filter(button => button.content);
+          const values = await Promise.all(buttons.map(async button => [button.id, await commandContent.read(button)]));
+          return send(res, 200, { revision: snapshot.revision, slots: Object.fromEntries(values) });
         }
         if (req.method === 'GET' && url.pathname === '/api/state') {
           const snapshot = config;
@@ -295,6 +332,7 @@ export async function createDeckServer({ dataDir = join(process.cwd(), '.tablet-
       if (!error.status) console.error(error);
     }
   });
+  server.on('close', () => commandContent.shutdown());
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   return server;

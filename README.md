@@ -2,7 +2,7 @@
 
 Turn an Android tablet into a personal computer control surface. Create buttons on the computer, arrange them in a grid, then tap them on the tablet to run commands, send keyboard shortcuts, or operate configurable toggles with actual-state feedback.
 
-**First version:** browser-based, Wi-Fi-first, Linux X11 host. No Android build, runtime npm dependencies, cloud account, or USB debugging required. Font Awesome is a pinned development-only asset source; the generated catalog ships with the app. Includes a custom illuminated control-pad icon.
+**First version:** browser-based, Wi-Fi-first, Linux Wayland or X11 host. No Android build, runtime npm dependencies, cloud account, or USB debugging required. Font Awesome is a pinned development-only asset source; the generated catalog ships with the app. Includes a custom illuminated control-pad icon.
 
 ## Start here
 
@@ -13,8 +13,8 @@ npm start -- --lan
 ```
 
 1. Keep the terminal running. Open the **private computer editor URL** printed there on the computer.
-2. Click an empty cell. Set its label, icon, accent and position in **Appearance**; configure its shortcut, command or toggle in **Action**.
-3. Click **Add button**, then **Save deck**.
+2. Click an empty cell. Set its label, icon, accent and position in **Appearance**; configure command-generated text in **Content** when needed, and its shortcut, command or toggle in **Action**.
+3. Click **Add slot**, then **Save deck**.
 4. On the tablet, open a **tablet link** printed by the service (also available under **Devices** in the editor header).
 5. Tap a button. **Full screen** removes browser chrome where supported.
 
@@ -34,9 +34,9 @@ To select the skill explicitly, use `/skill:deck-buttons` followed by your reque
 
 ### Send a keyboard shortcut
 
-Keyboard actions require **Linux X11**, a valid `DISPLAY`, and **xdotool on the service’s PATH**. Input goes to the computer’s currently focused window—not to a particular application.
+Keyboard actions require **wtype** on Wayland (used whenever `WAYLAND_DISPLAY` is set, for example under Hyprland) or **xdotool** with a valid `DISPLAY` on X11, on the service’s PATH. wtype holds modifiers with `-M`/`-m` and taps keys with `-k`, so `$mod+ret` becomes `wtype -M logo -k Return -m logo`; your compositor decides whether a virtual-keyboard combination triggers its own bindings. Input goes to the computer’s currently focused window—not to a particular application.
 
-In the inspector’s **Action** tab, use the editor’s **modifier buttons** to add/remove modifiers, then type the key name. The **Will send** preview shows the actual X11 combination.
+In the inspector’s **Action** tab, use the editor’s **modifier buttons** to add/remove modifiers, then type the key name. The **Will send** preview shows the actual key combination.
 
 | Modifier | Meaning |
 |---|---|
@@ -47,15 +47,15 @@ In the inspector’s **Action** tab, use the editor’s **modifier buttons** to 
 
 `$mod+ret` is accepted and saved as **`super+Return`**. `ret` means Return (Enter). This sends a key combination, not a terminal-launch command: it opens a terminal only if your window manager binds Super+Return to one. The app does not read your i3 configuration or change its bindings.
 
-Examples: `ctrl+alt+t`, `$mod+ret`, `super+Return`, `ctrl+shift+s`, `XF86AudioPlay`. Other useful X11 key names: `Escape`, `Tab`, `space`, `BackSpace`, and `F1`–`F12`. Existing X11 combinations remain supported.
+Examples: `ctrl+alt+t`, `$mod+ret`, `super+Return`, `ctrl+shift+s`, `XF86AudioPlay`. Other useful key names (XKB keysyms): `Escape`, `Tab`, `space`, `BackSpace`, and `F1`–`F12`. Existing combinations remain supported.
 
 On a Nix-based system, an ephemeral environment can supply the keyboard tool without changing global configuration:
 
 ```sh
-nix shell nixpkgs#nodejs_22 nixpkgs#xdotool --command npm start -- --lan
+nix shell nixpkgs#nodejs_22 nixpkgs#wtype nixpkgs#xdotool --command npm start -- --lan
 ```
 
-This command may download packages and requires flakes to be enabled. Alternatively, add xdotool through your existing system/package setup. Wayland keyboard injection and other host operating systems are not implemented.
+This command may download packages and requires flakes to be enabled. Alternatively, add wtype (Wayland) or xdotool (X11) through your existing system/package setup. Other host operating systems are not implemented.
 
 ### Run a command
 
@@ -81,6 +81,18 @@ If you explicitly configure a shell as the executable, you are granting that she
 **Run a command launches without waiting for the application to close.** The dashboard releases its activation slot once the operating system starts the process, so Calculator and other desktop apps can stay open while you use other buttons. A successful command response is `{ "ok": true, "launched": true }`, displayed as **launched**, not **done**. A missing executable still reports an error; a later exit code is not a completion result. Command input/output is discarded, with no implicit shell and no dashboard lifetime timeout. Use only trusted programs: this is an application launcher, not a bounded job runner. Applications remain subject to the operating system and may be closed by a user-service restart or logout.
 
 **Keyboard shortcuts and toggle actions still wait for completion**, retain their **10-second / 64-KiB combined-output** limits, and keep the single in-flight activation lock. A plain command holds that same lock only during startup, never for its application's lifetime. Toggle state probes and post-write verification are unchanged. An interrupted connection never automatically repeats an action.
+
+### Show command-generated Slot content
+
+A Slot can show generic plain text from a command while retaining a separate tap **Action**. In the editor, select the Slot, choose **Content**, select command output, then set its executable, JSON string arguments, and refresh interval; configure its independent click behavior in **Action**. A date is only one command example, not a special date/time widget: `date` with `["+%H:%M"]` is a content source like any other. Do not run examples merely to configure them.
+
+The refresh interval is an integer from 1 through 3600 seconds (the editor starts at 5). Content Slots keep the selected icon at 18px above or beside the text, or can be text-only; loading, empty output, and unavailable output are display states. Choose **Default**, **Large** (1.25×), or **Extra large** (1.5×) for output text only; icons and labels do not change, and larger text may need a larger Slot. Default is the existing size. A failed or empty content source does not disable or change the Slot's independent Action.
+
+**Content reads execute saved commands.** Saving a source does not execute it, but after it is saved an authenticated editor or paired device reading content automatically runs it when its cache expires; visible clients poll it while active. Enabling dynamic content can therefore start periodic execution of already-saved data without a tap. Use only trusted, fast, read-only sources. Their trimmed stdout is visible to paired devices, so do not print secrets. Content sources run as the service user in the host environment: there is no implicit shell, but neither is there a hard read-only sandbox. Select a shell explicitly only when you intend to grant its full capabilities.
+
+Each content run is bounded to 1.5 seconds and 16 KiB of combined output; at most eight run concurrently. Successful and failed results are cached for the Slot's refresh interval, and concurrent readers share an in-flight run. Private executable and argument definitions remain in the editor configuration; paired deck metadata exposes only the content type, refresh interval, and optional icon presentation fields. Do not treat `GET /api/content` as harmless inspection—it can execute configured sources. `GET /api/state` likewise continues to run configured toggle probes.
+
+An older running host may not advertise `slot-content`; the editor keeps ordinary Slots usable and will not save command content to that host. Font choices additionally require `slot-content-font-size`: without it, default-sized content edits remain available, while an existing explicit font choice is protected from being erased. Update and restart that host before saving command-generated content or its font choice. User-facing documentation calls these controls Slots, while stored and API `buttons` keys and stable IDs remain unchanged.
 
 ### Create any command-based toggle
 
@@ -150,13 +162,16 @@ The desktop editor uses a compact header, a centered preview with approximately1
 - Toggle state/action/optional-Off commands have expandable groups; the existing verification rules and independent On/Off icons are unchanged.
 
 - Click a populated cell to edit its button, then **Apply changes**.
-- Drag buttons to empty cells; dropping onto another button swaps them.
+- Set **Columns wide** and **Rows tall** from1 through8 to make one button cover a rectangle. A missing span remains a legacy one-cell button; the editor does not add default span fields merely by loading it.
+- Every covered cell belongs to its anchor button, so it is neither an empty add target nor a second action target. New buttons must fit wholly inside unused cells.
+- Dropping near the right or bottom edge aligns the full button inside the grid. Occupied cells still require a valid swap; edge alignment never bypasses overlap checks.
+- Dragging one-cell buttons to an occupied cell still swaps them. Larger buttons swap only when both full rectangles fit without overlapping any other button; otherwise the draft is unchanged.
 - Column/row fields provide an alternative to dragging.
-- Set grid dimensions from **1×1 through 8×8**. Move or delete out-of-bounds buttons before shrinking.
+- Set grid dimensions from **1×1 through 8×8**. Move or delete any button whose full footprint would be out of bounds before shrinking.
 - Click **Save deck** to persist edits and update the tablet. Tablet changes appear within approximately two seconds while the page is visible.
 - **Reload saved** discards local edits after confirmation. Stale saves are rejected rather than silently overwriting another editor’s changes.
 
-An applied button draft is separate from unsaved text in the inspector: click **Add button / Apply changes** before **Save deck**. Closing a page warns about applied-but-unsaved deck changes.
+An applied button draft is separate from unsaved text in the inspector: click **Add button / Apply changes** before **Save deck**. Closing a page warns about applied-but-unsaved deck changes. A current host advertises multi-cell support to the editor; if an older running host does not advertise it, span controls are disabled and one-cell saves still work. Update or restart that host before saving a multi-cell button.
 
 ## Manage paired devices
 
@@ -207,11 +222,13 @@ Stop a manually started process with **Ctrl+C**. Startup is manual unless you ex
 
 ## Start automatically at graphical login
 
-On this Linux X11/systemd setup, the optional user service starts with your graphical session and stops with it. It runs as your own user, not root. Moving this project or changing the installed Node location requires updating the unit.
+On this Linux Wayland or X11 systemd setup, the optional user service starts with your graphical session and stops with it. It runs as your own user, not root. Moving this project or changing the installed Node location requires updating the unit.
 
 1. Stop any manually running Tablet Deck server to free port 3210.
-2. On Nix, root the keyboard tool locally so garbage collection cannot remove it:
+2. On Nix, root Node and the keyboard tools locally so garbage collection cannot remove them:
    ```sh
+   nix build nixpkgs#nodejs_22 --out-link .tablet-deck/node
+   nix build nixpkgs#wtype --out-link .tablet-deck/wtype
    nix build nixpkgs#xdotool --out-link .tablet-deck/xdotool
    ```
 3. Inspect the proposed unit (no installation):
@@ -224,9 +241,9 @@ On this Linux X11/systemd setup, the optional user service starts with your grap
    ```
 5. Recover your saved links with `npm run links` and pair once after upgrading from the original runtime-only version.
 
-The installer writes `$XDG_CONFIG_HOME/systemd/user/tablet-deck.service` (normally `~/.config/systemd/user/tablet-deck.service`) and enables it under `graphical-session.target.wants`. It never overwrites a different existing unit. It captures the current executable search path, adds the project-rooted xdotool, and uses the managed Node location found on PATH. Keep the project and `.tablet-deck/xdotool` link in place. No package fetch occurs during login.
+The installer writes `$XDG_CONFIG_HOME/systemd/user/tablet-deck.service` (normally `~/.config/systemd/user/tablet-deck.service`) and enables it under `graphical-session.target.wants`. It never overwrites a different existing unit. It captures the current executable search path, adds the project-rooted wtype and xdotool, and uses the managed Node location found on PATH. Keep the project and `.tablet-deck/xdotool` link in place. No package fetch occurs during login.
 
-When the user-service manager lacks `DISPLAY`, the launcher asks logind for your primary X11 session instead of hard-coding a display number. `XAUTHORITY` is inherited from the manager or defaults to `~/.Xauthority`; custom authentication locations must be supplied by your session environment. Hosts without an X11 session or a graphical-session systemd target need a different startup integration. Current local IP addresses are checked per request, so obtaining Wi-Fi after startup does not require a restart; an actual IP-address change can still require opening a new address/link or configuring a stable local address.
+When the user-service manager lacks both `WAYLAND_DISPLAY` and `DISPLAY`, the launcher asks logind for your primary X11 session instead of hard-coding a display number. `XAUTHORITY` is inherited from the manager or defaults to `~/.Xauthority`; custom authentication locations must be supplied by your session environment. Hosts without an X11 session or a graphical-session systemd target need a different startup integration. Current local IP addresses are checked per request, so obtaining Wi-Fi after startup does not require a restart; an actual IP-address change can still require opening a new address/link or configuring a stable local address.
 
 ```sh
 systemctl --user status tablet-deck.service

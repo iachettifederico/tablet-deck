@@ -139,7 +139,7 @@ test('configuration survives service restart', async t => {
 });
 
 test('shortcut invokes xdotool without a shell and reports missing tools clearly', async t => {
-  const f = await fixture(t, { commandEnv: { ...process.env, PATH: '' } });
+  const f = await fixture(t, { commandEnv: { ...process.env, PATH: '', WAYLAND_DISPLAY: '' } });
   const config = addCommand((await f.config()).body, 'echo');
   config.actions = [{ id: 'action-1', type: 'keys', keys: 'ctrl+alt+t' }];
   assert.equal((await f.save(config)).status, 200);
@@ -147,7 +147,7 @@ test('shortcut invokes xdotool without a shell and reports missing tools clearly
   const bin = join(f.dir, 'bin'); await mkdir(bin);
   const marker = join(f.dir, 'keys.json');
   await writeFile(join(bin, 'xdotool'), `#!${process.execPath}\nimport('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2))));\n`, { mode: 0o700 });
-  const second = await fixture(t, { commandEnv: { ...process.env, PATH: bin, DISPLAY: ':test' } });
+  const second = await fixture(t, { commandEnv: { ...process.env, PATH: bin, DISPLAY: ':test', WAYLAND_DISPLAY: '' } });
   assert.equal((await second.save(config)).status, 200);
   assert.equal((await second.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} })).status, 200);
   assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), ['key', '--clearmodifiers', 'ctrl+alt+t']);
@@ -156,12 +156,40 @@ test('shortcut invokes xdotool without a shell and reports missing tools clearly
   assert.equal((await second.config()).body.revision, 1);
 });
 
+test('Wayland shortcuts use wtype with held modifiers instead of xdotool', async t => {
+  const f = await fixture(t);
+  const bin = join(f.dir, 'bin'); await mkdir(bin);
+  const marker = join(f.dir, 'wtype.json'); const x11 = join(f.dir, 'xdotool.json');
+  await writeFile(join(bin, 'wtype'), `#!${process.execPath}\nimport('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2))));\n`, { mode: 0o700 });
+  await writeFile(join(bin, 'xdotool'), `#!${process.execPath}\nimport('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(x11)}, JSON.stringify(process.argv.slice(2))));\n`, { mode: 0o700 });
+  const host = await fixture(t, { commandEnv: { ...process.env, PATH: bin, DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1' } });
+  const config = addCommand((await host.config()).body, 'echo');
+  for (const [keys, expected] of [
+    ['$mod+ret', ['-M', 'logo', '-k', 'Return', '-m', 'logo']],
+    ['ctrl+alt+t', ['-M', 'ctrl', '-M', 'alt', '-k', 't', '-m', 'alt', '-m', 'ctrl']],
+    ['shift+F5', ['-M', 'shift', '-k', 'F5', '-m', 'shift']],
+    ['XF86AudioPlay', ['-k', 'XF86AudioPlay']],
+  ]) {
+    config.actions = [{ id: 'action-1', type: 'keys', keys }];
+    const saved = await host.save(config); assert.equal(saved.status, 200); config.revision = saved.body.revision;
+    assert.deepEqual(await host.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} }), { status: 200, body: { ok: true } });
+    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), expected);
+  }
+  await assert.rejects(readFile(x11, 'utf8'), { code: 'ENOENT' });
+  const missing = await fixture(t, { commandEnv: { ...process.env, PATH: '', DISPLAY: '', WAYLAND_DISPLAY: 'wayland-1' } });
+  const keyConfig = addCommand((await missing.config()).body, 'echo');
+  keyConfig.actions = [{ id: 'action-1', type: 'keys', keys: 'ctrl+alt+t' }];
+  assert.equal((await missing.save(keyConfig)).status, 200);
+  assert.deepEqual(await missing.request('/api/activate/button-1', { token: deviceToken, method: 'POST', body: {} }), { status: 422, body: { error: 'Keyboard input on Wayland requires wtype.' } });
+  assert.equal((await missing.config()).body.revision, 1);
+});
+
 test('$mod+ret is saved canonically and dispatched as super+Return; malformed aliases do not change saved state', async t => {
   const f = await fixture(t);
   const bin = join(f.dir, 'bin'); await mkdir(bin);
   const marker = join(f.dir, 'alias-keys.json');
   await writeFile(join(bin, 'xdotool'), `#!${process.execPath}\nimport('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2))));\n`, { mode: 0o700 });
-  const host = await fixture(t, { commandEnv: { ...process.env, PATH: bin, DISPLAY: ':test' } });
+  const host = await fixture(t, { commandEnv: { ...process.env, PATH: bin, DISPLAY: ':test', WAYLAND_DISPLAY: '' } });
   const config = addCommand((await host.config()).body, 'echo');
   config.actions = [{ id: 'action-1', type: 'keys', keys: '$mod+ret' }];
   const saved = await host.save(config);
@@ -196,7 +224,7 @@ test('explicit shell evaluates notify-send $(date) at activation while normal ar
 });
 
 test('shortcut failures, timeouts and output limits preserve the activation lock', async t => {
-  const env = { ...process.env, PATH: '', DISPLAY: ':test' };
+  const env = { ...process.env, PATH: '', DISPLAY: ':test', WAYLAND_DISPLAY: '' };
   const f = await fixture(t, { timeoutMs: 500, commandEnv: env });
   const bin = join(f.dir, 'bin'); await mkdir(bin); env.PATH = bin;
   const marker = join(f.dir, 'shortcut-started.txt');

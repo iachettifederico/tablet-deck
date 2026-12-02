@@ -5,7 +5,7 @@ try {
   // Match manual startup's command working directory, regardless of user-manager cwd.
   process.chdir(fileURLToPath(new URL('../', import.meta.url)));
   const env = sessionEnvironment();
-  process.env.DISPLAY = env.DISPLAY;
+  if (env.DISPLAY) process.env.DISPLAY = env.DISPLAY;
   process.env.XAUTHORITY = env.XAUTHORITY;
   await import('./cli.mjs');
 } catch (error) {

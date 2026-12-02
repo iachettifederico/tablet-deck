@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Slot content · Visual draft</title>
+  <link rel="icon" href="assets/icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="preview.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./"><img src="assets/icon.svg" alt="" width="28" height="28">Tablet Deck <span>Slot content</span></a>
+    <div class="header-actions"><span class="draft-badge">Visual draft</span><button id="tweaks-toggle" type="button" aria-expanded="false" aria-controls="tweaks">Tweaks</button></div>
+  </header>
+  <main>
+    <section class="canvas" aria-labelledby="canvas-title">
+      <div class="canvas-header"><div><span class="eyebrow">MAIN · SAMPLE CONTENT</span><h1 id="canvas-title">Slot content preview</h1></div><span class="tag">Main</span></div>
+      <p class="canvas-intro">Keep the action. Change what the slot shows.</p>
+      <p id="capacity-warning" class="capacity-warning" role="status" hidden>This output does not fit every preview size. Use a larger slot or shorter output; the full text remains in its accessible name and tooltip.</p>
+      <div class="preview-stage" id="preview-stage">
+        <figure class="scene"><figcaption><strong>1 × 1</strong><span>Single cell</span></figcaption><div class="slot-wrap"><button class="slot" data-size="single" type="button"><span class="slot-icon" aria-hidden="true"></span><span class="slot-output"></span><span class="slot-label">Calendar</span></button></div></figure>
+        <figure class="scene"><figcaption><strong>2 × 1</strong><span>A little more room</span></figcaption><div class="slot-wrap"><button class="slot" data-size="wide" type="button"><span class="slot-icon" aria-hidden="true"></span><span class="slot-output"></span><span class="slot-label">Calendar</span></button></div></figure>
+        <figure class="scene"><figcaption><strong>2 × 2</strong><span>Glanceable at a distance</span></figcaption><div class="slot-wrap"><button class="slot" data-size="large" type="button"><span class="slot-icon" aria-hidden="true"></span><span class="slot-output"></span><span class="slot-label">Calendar</span></button></div></figure>
+      </div>
+      <div class="sample-notice"><span class="sample-mark"></span><div><strong>Sample output, not a running clock.</strong><p>No commands run here. No saved slots or actions are changed.</p></div></div>
+      <div class="anatomy"><span><i class="dot mint"></i>Small icon for recognition</span><span><i class="dot light"></i>Output takes the lead</span><span><i class="dot muted"></i>Label stays familiar</span></div>
+    </section>
+    <aside class="inspector" aria-labelledby="inspector-title">
+      <div class="inspector-heading"><span class="eyebrow">SLOT SETTINGS</span><h2 id="inspector-title">Calendar</h2><span class="muted">Your existing click action stays separate.</span></div>
+      <div class="tabs" role="tablist" aria-label="Slot settings">
+        <button id="appearance-tab" type="button" role="tab" aria-selected="false" aria-controls="appearance-panel" tabindex="-1">Appearance</button>
+        <button id="content-tab" type="button" role="tab" aria-selected="true" aria-controls="content-panel">Content</button>
+        <button id="action-tab" type="button" role="tab" aria-selected="false" aria-controls="action-panel" tabindex="-1">Action</button>
+      </div>
+      <form id="preview-form">
+        <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab" hidden>
+          <label for="slot-label">Label</label><input id="slot-label" value="Calendar" maxlength="60">
+          <div class="field-row"><div><label for="icon">Icon</label><select id="icon"><option value="calendar-days">Calendar</option><option value="terminal">Terminal</option><option value="hard-drive">Drive</option></select></div><div><label for="accent">Accent</label><input id="accent" type="color" value="#59e1c5"></div></div>
+          <label class="check"><input id="show-icon" type="checkbox" checked>Show icon alongside content</label>
+          <p class="field-help">The output is the main content. The smaller icon remains an optional visual anchor.</p>
+          <label for="layout">Icon layout</label><select id="layout"><option value="above">Above the output</option><option value="beside">Beside the output</option><option value="text-only">Text only</option></select>
+          <p class="field-help">These three layouts are design alternatives for this draft.</p>
+        </section>
+        <section id="content-panel" role="tabpanel" aria-labelledby="content-tab">
+          <label for="content-source">Content source</label><select id="content-source"><option>Command output</option></select>
+          <p class="field-help">Display the command's plain text. The command does not replace the slot's click action.</p>
+          <label for="executable">Executable</label><input id="executable" value="date" autocomplete="off" spellcheck="false">
+          <label for="arguments">Arguments <span class="muted">JSON array</span></label><textarea id="arguments" rows="2" spellcheck="false">["+%d %b%n%H:%M"]</textarea>
+          <div class="field-row"><div><label for="interval">Refresh every</label><div class="input-unit"><input id="interval" type="number" min="1" max="3600" value="5"><span>seconds</span></div></div><div><label for="display-state">Preview state</label><select id="display-state"><option value="ready">Ready</option><option value="loading">Loading</option><option value="empty">Empty output</option><option value="error">Display failed</option></select></div></div>
+          <div class="execution-note"><strong>When connected</strong><p>Display commands run automatically at the chosen interval. Use a trusted, read-only command. This draft never executes it.</p></div>
+          <label for="sample-output">Sample output <span class="muted">preview only</span></label><textarea id="sample-output" rows="3" spellcheck="false">21 Oct
+14:32</textarea>
+          <p class="field-help">Edit this text to explore another script's output. Long text wraps; all sample text remains available in the slot's accessible name.</p>
+        </section>
+        <section id="action-panel" role="tabpanel" aria-labelledby="action-tab" hidden>
+          <label for="click-action">Click action</label><select id="click-action"><option>Run a command</option></select>
+          <div class="action-summary"><span class="eyebrow">UNCHANGED</span><h3>Open your calendar in Firefox</h3><p>The real executable, arguments and URL will be preserved. They are not read or executed by this draft.</p></div>
+          <p class="field-help">If live content fails, tapping the slot should still open your calendar. A display failure is not an action failure.</p>
+        </section>
+      </form>
+      <div class="form-actions"><span>Preview only · not saved</span><button id="apply-preview" type="button" class="primary">Apply preview</button></div>
+    </aside>
+  </main>
+  <aside id="tweaks" class="tweaks" aria-labelledby="tweaks-title" hidden>
+    <div class="tweaks-heading"><h2 id="tweaks-title">Tweaks</h2><button id="close-tweaks" type="button" aria-label="Close tweaks">×</button></div>
+    <label for="variant">Layout comparison</label><select id="variant"><option value="above">Small icon above</option><option value="beside">Small icon beside</option><option value="text-only">Text only</option></select>
+    <label for="text-scale">Text scale <output id="scale-value">100%</output></label><input id="text-scale" type="range" min="85" max="115" value="100">
+    <p class="field-help">Design controls only. No live configuration is changed.</p>
+  </aside>
+  <div id="notice" role="status" class="notice" hidden></div>
+  <footer>ISOLATED DESIGN PREVIEW <span>Local artwork · no external services</span></footer>
+</body>
+</html>

@@ -33,8 +33,8 @@
       <div id="content-layout" class="content-layout">
         <section class="deck-panel" aria-label="Control surface"><div class="tab-strip"><div id="tab-list" class="tab-list" role="tablist" aria-label="Deck tabs"></div><div id="tab-actions" class="tab-actions" hidden><button id="add-tab" type="button" class="quiet">Add tab</button><button id="rename-tab" type="button" class="quiet">Rename</button><button id="delete-tab" type="button" class="danger">Delete</button></div></div><div id="deck-tabpanel" class="deck-scroll" role="tabpanel" tabindex="0"><div id="deck" class="deck"></div></div><p id="deck-hint" class="deck-hint"></p></section>
         <aside id="inspector" class="inspector" hidden>
-          <div class="inspector-heading"><div><span class="eyebrow">BUTTON DETAILS</span><h2 id="selection-title">New button</h2></div><span id="cell-label" class="muted">Choose a cell</span></div>
-          <div class="inspector-tabs" role="tablist" aria-label="Button settings"><button id="appearance-tab" type="button" role="tab" aria-selected="true" aria-controls="appearance-panel">Appearance</button><button id="action-tab" type="button" role="tab" aria-selected="false" aria-controls="action-panel" tabindex="-1">Action</button></div>
+          <div class="inspector-heading"><div><span class="eyebrow">SLOT DETAILS</span><h2 id="selection-title">New slot</h2></div><span id="cell-label" class="muted">Choose a cell</span></div>
+          <div class="inspector-tabs" role="tablist" aria-label="Slot settings"><button id="appearance-tab" type="button" role="tab" aria-selected="true" aria-controls="appearance-panel">Appearance</button><button id="content-tab" type="button" role="tab" aria-selected="false" aria-controls="content-panel" tabindex="-1">Content</button><button id="action-tab" type="button" role="tab" aria-selected="false" aria-controls="action-panel" tabindex="-1">Action</button></div>
           <form id="button-form">
             <section id="appearance-panel" role="tabpanel" aria-labelledby="appearance-tab" data-inspector-panel="appearance">
             <label for="button-label">Label</label><input id="button-label" maxlength="60" placeholder="Open terminal" required>
@@ -49,6 +49,25 @@
             </details>
             <p class="field-help">Choose a Font Awesome icon, then Apply changes and Save deck.</p>
             <div class="field-row"><div><label for="button-column">Column</label><input id="button-column" type="number" min="1" max="8" value="1" required></div><div><label for="button-row">Row</label><input id="button-row" type="number" min="1" max="8" value="1" required></div></div>
+            <div class="field-row"><div><label for="button-col-span">Columns wide</label><input id="button-col-span" type="number" min="1" max="8" value="1" required></div><div><label for="button-row-span">Rows tall</label><input id="button-row-span" type="number" min="1" max="8" value="1" required></div></div>
+            <p id="button-span-help" class="field-help" hidden>This older host needs an update or restart before it can save multi-cell slots. One-cell slots remain available.</p>
+            </section>
+            <section id="content-panel" role="tabpanel" aria-labelledby="content-tab" data-inspector-panel="content" hidden>
+            <label for="content-source">Content source</label><select id="content-source"><option value="static">Static icon and label</option><option value="command">Command output</option></select>
+            <p id="static-content-help" class="field-help">Show the icon and label configured in Appearance.</p>
+            <div id="command-content-fields" hidden>
+              <p class="field-help">Command output is plain text. It changes what a slot shows, not what tapping it does.</p>
+              <label for="content-executable">Executable</label><input id="content-executable" autocomplete="off" spellcheck="false" placeholder="/path/to/read-status">
+              <label for="content-args">Arguments <span class="muted">JSON array</span></label><textarea id="content-args" rows="3" spellcheck="false">[]</textarea>
+              <label for="content-refresh">Refresh every <span class="muted">seconds</span></label><input id="content-refresh" type="number" min="1" max="3600" value="5">
+              <label class="check"><input id="content-show-icon" type="checkbox" checked> Show the icon alongside content</label>
+              <div id="content-icon-position"><label for="content-icon-layout">Icon layout</label><select id="content-icon-layout"><option value="above">Above the output</option><option value="beside">Beside the output</option></select></div>
+              <label for="content-font-size">Font size</label><select id="content-font-size"><option value="default">Default</option><option value="large">Large</option><option value="extra-large">Extra large</option></select>
+              <p id="content-font-size-help" class="field-help" hidden>This older host needs an update or restart before it can preserve command output font size.</p>
+              <p class="field-help">Larger text may need a larger slot.</p>
+              <div class="execution-note"><strong>Automatic execution</strong><p>Display commands run automatically at the chosen interval. Use a trusted, fast, read-only command. This never changes the slot’s click action.</p></div>
+            </div>
+            <p id="content-capability-help" class="field-help" hidden>This older host needs an update or restart before it can save command output. Static slot appearance remains available.</p>
             </section>
             <section id="action-panel" role="tabpanel" aria-labelledby="action-tab" data-inspector-panel="action" hidden>
             <label for="action-type">Action</label><select id="action-type"><option value="command">Run a command</option><option value="keys">Keyboard shortcut</option><option value="toggle">Toggle</option></select>
@@ -56,7 +75,7 @@
               <fieldset class="modifier-fieldset"><legend>Modifiers</legend><div id="modifier-options" class="modifier-options"></div></fieldset>
               <label for="action-keys">Key combination</label><input id="action-keys" placeholder="$mod+ret" value="ctrl+alt+t" aria-describedby="shortcut-help shortcut-preview">
               <p class="shortcut-preview">Will send: <output id="shortcut-preview" for="action-keys" aria-live="polite"></output></p>
-              <p id="shortcut-help" class="field-help">Choose modifiers, then type a key. Super = Windows key ($mod); ret = Return (Enter). Try $mod+ret → super+Return. This opens a terminal only if your desktop binds that shortcut. Other keys: Escape, Tab, space, F1–F12. Requires X11 and xdotool.</p>
+              <p id="shortcut-help" class="field-help">Choose modifiers, then type a key. Super = Windows key ($mod); ret = Return (Enter). Try $mod+ret → super+Return. This opens a terminal only if your desktop binds that shortcut. Other keys: Escape, Tab, space, F1–F12. Requires wtype (Wayland) or xdotool (X11).</p>
             </div>
             <div id="command-fields" hidden><p class="field-help">Launches without waiting for the app to close. Launched confirms startup, not completion; command output is discarded.</p><label for="action-executable">Executable</label><input id="action-executable" placeholder="xdg-open"><label for="action-args">Arguments (JSON array)</label><textarea id="action-args" rows="3" spellcheck="false">[]</textarea><p class="field-help">Example: ["https://example.com"]. No implicit shell. Commands run as your computer user.</p><p class="field-help">For <code>notify-send $(date)</code>, use executable <code>sh</code> and arguments <code>["-c", "notify-send \&quot;$(date)\&quot;"]</code>. Only use shell programs you trust.</p></div>
             <div id="toggle-fields" hidden>
@@ -73,7 +92,7 @@
             </div>
             </section>
           </form>
-          <div class="form-actions"><button id="delete" type="button" class="danger" hidden>Delete</button><button class="primary" id="apply" type="submit" form="button-form">Add button</button></div>
+          <div class="form-actions"><button id="delete" type="button" class="danger" hidden>Delete</button><button class="primary" id="apply" type="submit" form="button-form">Add slot</button></div>
           <details class="pairing-details"><summary>Connect your tablet</summary><p>Open a link below on the same trusted Wi-Fi. Links are secrets. The service must be started with <code>--lan</code>.</p><div id="pairing-links"></div><form id="device-form"><label for="device-name">New device name</label><input id="device-name" maxlength="60" placeholder="Living room tablet" required><button type="submit" class="quiet">Add device</button></form><p>Each device has separate saved links. Revoke a device to disable its links; restarting keeps pairing intact.</p><p>HTTP is unencrypted. Never expose the service to the internet.</p><a id="preview-link" target="_blank" rel="noopener noreferrer">Open tablet preview ↗</a></details>
         </aside>
       </div>

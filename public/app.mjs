@@ -1,4 +1,4 @@
-import { gridCells, moveButton, resizeGrid, upsertButton, removeButton } from './model.mjs';
+import { buttonSize, gridCells, moveButton, resizeGrid, upsertButton, removeButton } from './model.mjs';
 import { tabsOf, getTab, toTabbed, addTab, renameTab, removeTab } from './tabs.mjs';
 import { swipeDirection, adjacentTabId } from './swipes.mjs';
 import { MODIFIERS, normalizeShortcut, toggleModifier } from './shortcuts.mjs';
@@ -14,8 +14,9 @@ $('deck-view-link').hidden = editor;
 $('deck-fullscreen').hidden = !deckOnly;
 if (deckOnly) document.title = 'Deck · Tablet Deck';
 const storageKey = `tablet-deck-${editor ? 'editor' : 'device'}`;
-let token = ''; let config; let selection; let dirty = false; let online = false; let pending = false;
+let token = ''; let config; let selection; let dirty = false; let online = false; let pending = false; let supportsButtonSpans = true; let supportsSlotContent = false; let supportsContentFontSize = false;
 let activeTabId; let refreshing = false; let draggedId; let noticeTimer; let pairingBusy = false;
+let contentHelpers; let contentStates = {}; let contentEpoch = 0; let contentRefreshing = false;
 let iconSvgDraft; let offIconSvgDraft; let iconTarget = 'on';
 let toggleStates = {}; let toggleWriting = false; let stateEpoch = 0; let legacyToggleDraft;
 let iconCatalog = []; let iconCatalogStatus = 'idle'; let iconPage = 0;
@@ -50,11 +51,12 @@ function resetEditorSelection() {
 }
 function setActiveTab(id, { focus = false } = {}) {
   if (!config || !tabsOf(config).some(tab => tab.id === id)) return;
-  activeTabId = id; saveActiveTab(); selection = undefined; toggleStates = {}; stateEpoch++;
+  activeTabId = id; saveActiveTab(); selection = undefined; toggleStates = {}; stateEpoch++; contentStates = {}; contentEpoch++;
   renderTabs(); renderGrid();
   if (editor) resetEditorSelection();
   if (focus) document.getElementById(`tab-${id}`)?.focus({ preventScroll: true });
   refreshToggleStates().catch(() => { /* The regular poll reports disconnection. */ });
+  refreshSlotContent().catch(() => { /* The regular poll reports disconnection. */ });
 }
 function renderTabs() {
   if (!config) return;
@@ -95,9 +97,10 @@ function connected(value) {
   updateButtonStates();
   $('save').disabled = !value || pending;
 }
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, timeoutMs, optional = false } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), method === 'POST' || path.startsWith('/api/state') ? 20000 : 5000);
+  const deadline = timeoutMs ?? (method === 'POST' || path.startsWith('/api/state') ? 20000 : 5000);
+  const timer = setTimeout(() => controller.abort(), deadline);
   try {
     const response = await fetch(path, {
       method, signal: controller.signal, cache: 'no-store',
@@ -105,6 +108,21 @@ async function api(path, { method = 'GET', body } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const result = await response.json();
+    if ((path === '/api/config' || path === '/api/deck') && method === 'GET') {
+      const capabilities = response.headers.get('X-Tablet-Deck-Capabilities')?.split(/\s*,\s*/).filter(Boolean) || [];
+      supportsButtonSpans = capabilities.includes('button-spans');
+      supportsSlotContent = capabilities.includes('slot-content');
+      supportsContentFontSize = capabilities.includes('slot-content-font-size');
+      if (supportsSlotContent && !contentHelpers) {
+        try {
+          const [view, content] = await Promise.all([import('./content-view.mjs'), import('./content.mjs')]);
+          contentHelpers = { ...view, ...content };
+        } catch {
+          // A newer page can still reach an older server whose static assets predate this feature.
+          supportsSlotContent = false;
+        }
+      }
+    }
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
         $('pair-panel').hidden = false; $('workspace').hidden = true;
@@ -120,20 +138,23 @@ async function api(path, { method = 'GET', body } = {}) {
     return result;
   } catch (error) {
     if (error instanceof TypeError || error.name === 'AbortError') {
-      connected(false);
+      // Content is an optional display enhancement. Its independent deadline and
+      // failures must not redefine core deck connectivity or disable actions.
+      if (!optional) connected(false);
       throw new Error(method === 'POST' ? 'Connection lost. The action may have run; check the computer before trying again.' : 'Computer unavailable. Keep the service running on the same Wi-Fi.');
     }
     throw error;
   } finally { clearTimeout(timer); }
 }
 function changed() {
-  dirty = true; toggleStates = {}; stateEpoch++;
+  dirty = true; toggleStates = {}; stateEpoch++; contentEpoch++;
   $('save-state').textContent = 'Unsaved changes';
   renderTabs(); renderGrid();
 }
+const inspectorPanels = ['appearance', 'content', 'action'];
 function setInspectorPanel(name, focus = false) {
   if (!editor) return;
-  for (const panel of ['appearance', 'action']) {
+  for (const panel of inspectorPanels) {
     const selected = panel === name; const control = $(`${panel}-tab`);
     control.setAttribute('aria-selected', String(selected)); control.tabIndex = selected ? 0 : -1;
     $(`${panel}-panel`).hidden = !selected;
@@ -148,10 +169,11 @@ function revealEditorField(field) {
     if (node.tagName === 'DETAILS') node.open = true;
   }
 }
-for (const [index, panel] of ['appearance', 'action'].entries()) {
+for (const [index, panel] of inspectorPanels.entries()) {
   $(`${panel}-tab`).addEventListener('click', () => setInspectorPanel(panel));
   $(`${panel}-tab`).addEventListener('keydown', event => {
-    const next = event.key === 'Home' ? 'appearance' : event.key === 'End' ? 'action' : ['ArrowLeft', 'ArrowRight'].includes(event.key) ? ['appearance', 'action'][1 - index] : undefined;
+    const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    const next = event.key === 'Home' ? inspectorPanels[0] : event.key === 'End' ? inspectorPanels.at(-1) : direction ? inspectorPanels[(index + direction + inspectorPanels.length) % inspectorPanels.length] : undefined;
     if (next) { event.preventDefault(); setInspectorPanel(next, true); }
   });
 }
@@ -169,16 +191,40 @@ $('button-form').addEventListener('invalid', event => {
     try { field.reportValidity(); } finally { reportingValidity = false; }
   });
 }, true);
+function contentFields() {
+  const command = supportsSlotContent && $('content-source').value === 'command';
+  $('content-source').disabled = !supportsSlotContent;
+  $('content-source').querySelector('option[value="command"]').disabled = !supportsSlotContent;
+  $('static-content-help').hidden = command;
+  $('command-content-fields').hidden = !command;
+  $('content-capability-help').hidden = supportsSlotContent;
+  for (const id of ['content-executable', 'content-args', 'content-refresh']) $(id).required = command;
+  $('content-icon-position').hidden = !command || !$('content-show-icon').checked;
+  $('content-font-size').disabled = !command || !supportsContentFontSize;
+  $('content-font-size-help').hidden = !command || supportsContentFontSize;
+}
 function selectCell(x, y, button) {
   selection = button ? structuredClone(button) : { id: uniqueId('b-'), actionId: uniqueId('a-'), x, y };
   const action = button && config.actions?.find(action => action.id === button.actionId);
   $('cell-label').textContent = `Cell ${x + 1}, ${y + 1}`;
-  $('selection-title').textContent = button?.label || 'New button';
+  $('selection-title').textContent = button?.label || 'New slot';
   $('button-label').value = button?.label || '';
   $('button-color').value = button?.color || '#59e1c5';
   iconSvgDraft = button?.iconSvg; offIconSvgDraft = button?.offIconSvg; iconTarget = 'on';
   updateIconPreview();
   $('button-column').value = x + 1; $('button-row').value = y + 1;
+  $('button-col-span').value = button?.colSpan || 1; $('button-row-span').value = button?.rowSpan || 1;
+  $('button-col-span').disabled = !supportsButtonSpans; $('button-row-span').disabled = !supportsButtonSpans;
+  $('button-span-help').hidden = supportsButtonSpans;
+  const content = button?.content;
+  $('content-source').value = content?.type === 'command' ? 'command' : 'static';
+  $('content-executable').value = content?.executable || '';
+  $('content-args').value = JSON.stringify(content?.args || []);
+  $('content-refresh').value = content?.refreshSeconds || 5;
+  $('content-show-icon').checked = content?.showIcon !== false;
+  $('content-icon-layout').value = content?.iconPosition === 'beside' ? 'beside' : 'above';
+  $('content-font-size').value = content?.fontSize || 'default';
+  contentFields();
   $('action-type').value = action?.type || 'command';
   $('action-keys').value = action?.keys || 'ctrl+alt+t';
   $('action-executable').value = action?.executable || '';
@@ -187,7 +233,7 @@ function selectCell(x, y, button) {
   fillToggleCommands(action?.target ? MICROPHONE_EXAMPLE : action);
   $('toggle-on-label').value = button?.onLabel || 'On'; $('toggle-off-label').value = button?.offLabel || 'Off';
   $('toggle-legacy').hidden = !legacyToggleDraft;
-  $('apply').textContent = button ? 'Apply changes' : 'Add button';
+  $('apply').textContent = button ? 'Apply changes' : 'Add slot';
   $('delete').hidden = !button;
   actionFields(); renderGrid();
 }
@@ -327,6 +373,23 @@ function readToggleCommand(part) {
   if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error('Arguments must be a JSON array of strings.');
   return { executable, args };
 }
+function readSlotContent() {
+  if (!supportsSlotContent && selection?.content) throw new Error('This older host needs an update or restart before it can save command output.');
+  if ($('content-source').value !== 'command') return undefined;
+  if (!supportsSlotContent || !contentHelpers?.normalizeSlotContent) throw new Error('This older host needs an update or restart before it can save command output.');
+  const previous = selection?.content;
+  if (!supportsContentFontSize && Object.hasOwn(previous || {}, 'fontSize')) throw new Error('This older host needs an update or restart before it can preserve command output font size.');
+  const showIcon = $('content-show-icon').checked;
+  const iconPosition = $('content-icon-layout').value;
+  const fontSize = $('content-font-size').value;
+  const content = {
+    type: 'command', executable: $('content-executable').value.trim(), args: JSON.parse($('content-args').value), refreshSeconds: Number($('content-refresh').value),
+    ...(showIcon !== true || Object.hasOwn(previous || {}, 'showIcon') ? { showIcon } : {}),
+    ...(iconPosition !== 'above' || Object.hasOwn(previous || {}, 'iconPosition') ? { iconPosition } : {}),
+    ...(supportsContentFontSize && (fontSize !== 'default' || Object.hasOwn(previous || {}, 'fontSize')) ? { fontSize } : {}),
+  };
+  return contentHelpers.normalizeSlotContent(content);
+}
 function updateShortcutPreview() {
   let normalized = '';
   try {
@@ -375,16 +438,56 @@ function updateButtonStates() {
     status.textContent = editor && dirty && !state ? 'Save to connect' : view.label;
     if (!editor) {
       element.disabled = !online || pending || !view.known;
-      element.setAttribute('aria-label', `${button.label}: ${view.label}${view.known ? (view.on ? '. Activate to turn off.' : '. Activate to turn on.') : ''}`);
+      const readout = element.querySelector('.slot-content')?.textContent;
+      element.setAttribute('aria-label', `${button.label}${readout ? `: ${readout}` : ''}. ${view.label}${view.known ? (view.on ? '. Activate to turn off.' : '. Activate to turn on.') : ''}`);
       if (view.known) { element.setAttribute('role', 'switch'); element.setAttribute('aria-checked', String(view.on)); }
       else { element.removeAttribute('role'); element.removeAttribute('aria-checked'); }
     }
-    element.title = view.known ? `${button.label} — ${view.label}` : state?.error || view.label;
+    const readout = element.querySelector('.slot-content')?.textContent;
+    element.title = view.known ? `${button.label}${readout ? `: ${readout}` : ''} — ${view.label}` : state?.error || view.label;
   }
   const selected = selection && toggleStates[selection.id];
   const selectedButton = tab.buttons.find(button => button.id === selection?.id);
   const view = toggleView(selected, { online, busy: toggleWriting, onLabel: selectedButton?.onLabel, offLabel: selectedButton?.offLabel });
   $('toggle-status').textContent = view.known ? `${selectedButton?.label || 'Toggle'} — ${view.label}` : selected?.error || (online ? 'Save deck to read toggle state.' : 'Computer disconnected.');
+}
+function updateContentNodes() {
+  const tab = config && activeTab();
+  if (!tab || !contentHelpers) return;
+  for (const element of document.querySelectorAll('.deck-button.has-command-content')) {
+    const button = tab.buttons.find(item => item.id === element.dataset.buttonId);
+    const presentation = contentHelpers.contentPresentation(button?.content, contentStates[button?.id]);
+    if (!presentation) continue;
+    const output = element.querySelector('.slot-content');
+    if (output) output.textContent = presentation.text;
+    const icon = element.querySelector('.content-primary > .deck-icon');
+    if (icon) icon.hidden = !presentation.showIcon;
+    element.dataset.contentState = presentation.state;
+    element.dataset.contentLayout = presentation.iconPosition;
+    element.dataset.fontPreset = presentation.fontPreset;
+    const readout = `${button.label}: ${presentation.text}`;
+    element.setAttribute('aria-label', editor ? `Edit ${readout}` : readout);
+    element.title = readout;
+  }
+}
+async function refreshSlotContent() {
+  const tab = config && activeTab();
+  if (!supportsSlotContent || !contentHelpers || !tab?.buttons.some(button => button.content?.type === 'command') || contentRefreshing || (editor && dirty)) return;
+  const epoch = contentEpoch; const tabId = activeTabId; const revision = config.revision;
+  contentRefreshing = true;
+  try {
+    // A full 64-slot, concurrency-eight batch can take eight 1500ms waves.
+    // Keep the existing five-second core GET deadline; only this optional read
+    // gets enough time for that bounded domain workload plus scheduling slack.
+    const result = await api(`/api/content?tab=${encodeURIComponent(tabId)}`, { timeoutMs: 20000, optional: true });
+    // Never apply output for another tab, revision, or an unsaved editor draft.
+    if (epoch !== contentEpoch || tabId !== activeTabId || revision !== config?.revision || result.revision !== revision || (editor && dirty)) return;
+    contentStates = result.slots;
+    updateContentNodes();
+  } catch {
+    // Core config/state polls remain the source of connection status. A failed
+    // optional content read leaves independent actions usable and retries later.
+  } finally { contentRefreshing = false; }
 }
 async function refreshToggleStates() {
   const tab = config && activeTab();
@@ -435,26 +538,43 @@ function renderGridLayout() {
   deck.style.gridTemplateRows = deckOnly ? `repeat(${tab.layout.rows}, minmax(0, 1fr))` : '';
   if (editor) {
     $('deck-tabpanel').style.setProperty('--editor-columns', tab.layout.columns);
+    $('deck-tabpanel').style.setProperty('--editor-rows', tab.layout.rows);
     $('grid-dimensions').textContent = `${tab.layout.columns} × ${tab.layout.rows}`;
     $('grid-dimensions').setAttribute('aria-label', `Grid layout: ${tab.layout.columns} columns, ${tab.layout.rows} rows`);
     $('canvas-tab-name').textContent = tab.name;
     $('canvas-grid-size').textContent = `${tab.layout.columns} columns · ${tab.layout.rows} rows`;
     $('canvas-button-count').textContent = `${tab.buttons.length} button${tab.buttons.length === 1 ? '' : 's'}`;
   }
-  for (const { x, y, button } of gridCells(config, activeTabId)) {
+  for (const { x, y, button, covered } of gridCells(config, activeTabId)) {
+    if (covered) continue;
     const cell = document.createElement('div'); cell.className = 'deck-cell';
     cell.dataset.x = x; cell.dataset.y = y;
+    const size = button ? { columns: button.colSpan || 1, rows: button.rowSpan || 1 } : { columns: 1, rows: 1 };
+    cell.style.gridColumn = `${x + 1} / span ${size.columns}`;
+    cell.style.gridRow = `${y + 1} / span ${size.rows}`;
     if (button) {
       const element = document.createElement('button');
       element.type = 'button'; element.className = 'deck-button';
       element.dataset.buttonId = button.id;
       element.classList.toggle('selected', editor && selection?.id === button.id);
       element.style.setProperty('--accent', button.color);
-      element.setAttribute('aria-label', editor ? `Edit ${button.label}` : button.label);
-      const icon = document.createElement('span'); icon.className = 'deck-icon'; icon.setAttribute('aria-hidden', 'true');
-      drawIcon(icon, button.icon, button.iconSvg);
+      const presentation = contentHelpers?.contentPresentation(button.content, contentStates[button.id]);
       const label = document.createElement('span'); label.className = 'deck-label'; label.textContent = button.label;
-      element.append(icon, label);
+      if (presentation) {
+        element.classList.add('has-command-content');
+        element.dataset.contentState = presentation.state; element.dataset.contentLayout = presentation.iconPosition; element.dataset.fontPreset = presentation.fontPreset;
+        const primary = document.createElement('span'); primary.className = 'content-primary';
+        const icon = document.createElement('span'); icon.className = 'deck-icon'; icon.setAttribute('aria-hidden', 'true'); icon.hidden = !presentation.showIcon;
+        drawIcon(icon, button.icon, button.iconSvg);
+        const output = document.createElement('span'); output.className = 'slot-content'; output.textContent = presentation.text;
+        primary.append(icon, output); element.append(primary, label);
+        const readout = `${button.label}: ${presentation.text}`;
+        element.setAttribute('aria-label', editor ? `Edit ${readout}` : readout); element.title = readout;
+      } else {
+        element.setAttribute('aria-label', editor ? `Edit ${button.label}` : button.label);
+        const icon = document.createElement('span'); icon.className = 'deck-icon'; icon.setAttribute('aria-hidden', 'true');
+        drawIcon(icon, button.icon, button.iconSvg); element.append(icon, label);
+      }
       if (isToggle(button)) {
         element.classList.add('deck-toggle');
         const track = document.createElement('span'); track.className = 'toggle-track'; track.setAttribute('aria-hidden', 'true');
@@ -471,9 +591,9 @@ function renderGridLayout() {
       cell.append(element);
     } else if (editor) {
       const empty = document.createElement('button'); empty.type = 'button'; empty.className = 'empty-cell';
-      empty.setAttribute('aria-label', `Add button at column ${x + 1}, row ${y + 1}`);
+      empty.setAttribute('aria-label', `Add slot at column ${x + 1}, row ${y + 1}`);
       const plus = document.createElement('span'); plus.textContent = '+';
-      const hint = document.createElement('small'); hint.textContent = 'Add button';
+      const hint = document.createElement('small'); hint.textContent = 'Add slot';
       empty.append(plus, hint); empty.addEventListener('click', () => selectCell(x, y)); cell.append(empty);
     } else {
       const empty = document.createElement('div'); empty.className = 'empty-cell static'; empty.setAttribute('aria-hidden', 'true'); cell.append(empty);
@@ -485,15 +605,20 @@ function renderGridLayout() {
         const id = event.dataTransfer.getData('text/plain');
         if (!draggedId || id !== draggedId) return;
         try {
-          config = moveButton(config, id, x, y, activeTabId); changed();
-          const moved = activeTab().buttons.find(button => button.id === id); selectCell(x, y, moved);
+          const tab = activeTab(); const moving = tab.buttons.find(button => button.id === id);
+          if (!moving) throw new Error('Button not found.');
+          const size = buttonSize(moving);
+          const dropX = Math.min(x, tab.layout.columns - size.columns);
+          const dropY = Math.min(y, tab.layout.rows - size.rows);
+          config = moveButton(config, id, dropX, dropY, activeTabId); changed();
+          const moved = activeTab().buttons.find(button => button.id === id); selectCell(dropX, dropY, moved);
         } catch (error) { notify(error.message, true); }
       });
     }
     deck.append(cell);
   }
   updateButtonStates();
-  $('deck-hint').textContent = editor ? 'Click a cell to edit · Drag buttons to move · Drop onto a button to swap' : tab.buttons.length ? 'Made for the way you work.' : 'Your deck is ready. Add your first button in the computer editor.';
+  $('deck-hint').textContent = editor ? 'Click a cell to edit · Drag slots to move · Drop onto a slot to swap' : tab.buttons.length ? 'Made for the way you work.' : 'Your deck is ready. Add your first slot in the computer editor.';
 }
 $('add-tab').addEventListener('click', () => {
   if (!config || tabsOf(config).length >= 16) { notify('A deck can have at most 16 tabs.', true); return; }
@@ -554,7 +679,7 @@ if (!editor) {
 async function load() {
   if (!token) { $('pair-panel').hidden = false; $('workspace').hidden = true; return; }
   config = toTabbed(await api(editor ? '/api/config' : '/api/deck'));
-  activeTab(); saveActiveTab(); toggleStates = {}; stateEpoch++;
+  activeTab(); saveActiveTab(); toggleStates = {}; stateEpoch++; contentStates = {}; contentEpoch++;
   $('pair-panel').hidden = true; $('workspace').hidden = false;
   connected(true); renderTabs(); renderGrid();
   if (editor) {
@@ -563,6 +688,7 @@ async function load() {
     await refreshPairing();
   }
   await refreshToggleStates();
+  void refreshSlotContent();
 }
 async function refreshPairing() {
   const pairing = await api('/api/pairing');
@@ -651,17 +777,24 @@ $('fullscreen').addEventListener('click', async () => {
   } catch { notify('Full screen is not available in this browser.', true); }
 });
 $('action-type').addEventListener('change', actionFields);
+$('content-source').addEventListener('change', contentFields);
+$('content-show-icon').addEventListener('change', contentFields);
 $('button-form').addEventListener('submit', event => {
   event.preventDefault(); if (!selection || !config) return;
   try {
     const tab = activeTab();
     const x = Number($('button-column').value) - 1; const y = Number($('button-row').value) - 1;
     if (x < 0 || y < 0 || x >= tab.layout.columns || y >= tab.layout.rows || !Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Choose a position inside the grid.');
-    const occupied = tab.buttons.find(button => button.x === x && button.y === y && button.id !== selection.id);
-    if (occupied) throw new Error('That cell is occupied. Drag buttons to swap their positions.');
-    if (!iconSvgDraft && !tab.buttons.some(button => button.id === selection.id)) throw new Error('Choose a Font Awesome icon before adding the button.');
+    const colSpan = Number($('button-col-span').value); const rowSpan = Number($('button-row-span').value);
+    if (!Number.isInteger(colSpan) || !Number.isInteger(rowSpan) || colSpan < 1 || rowSpan < 1 || colSpan > 8 || rowSpan > 8) throw new Error('Button spans must be between 1 and 8.');
+    if (!supportsButtonSpans && (colSpan !== 1 || rowSpan !== 1)) throw new Error('This older host needs an update or restart before it can save multi-cell buttons.');
+    const content = readSlotContent();
+    if (!iconSvgDraft && !tab.buttons.some(button => button.id === selection.id) && content?.showIcon !== false) throw new Error('Choose a Font Awesome icon before adding the button.');
     // Keep legacy fallback metadata without exposing a manual icon input.
     const button = { ...selection, x, y, label: $('button-label').value.trim(), icon: selection.icon || '✦', color: $('button-color').value };
+    if (content) button.content = content; else delete button.content;
+    if (colSpan !== 1 || Object.hasOwn(selection, 'colSpan')) button.colSpan = colSpan; else delete button.colSpan;
+    if (rowSpan !== 1 || Object.hasOwn(selection, 'rowSpan')) button.rowSpan = rowSpan; else delete button.rowSpan;
     if (!button.label) throw new Error('Label is required.');
     if (iconSvgDraft) button.iconSvg = iconSvgDraft; else delete button.iconSvg;
     if (offIconSvgDraft) button.offIconSvg = offIconSvgDraft; else delete button.offIconSvg;
@@ -686,7 +819,7 @@ $('button-form').addEventListener('submit', event => {
       if (!Array.isArray(action.args) || action.args.some(arg => typeof arg !== 'string')) throw new Error('Arguments must be a JSON array of strings.');
     }
     config = upsertButton(config, button, action, activeTabId); changed(); selectCell(x, y, button);
-    notify('Button updated. Save deck to send changes to your tablet.');
+    notify('Slot updated. Save deck to send changes to your tablet.');
   } catch (error) { notify(error instanceof SyntaxError ? 'Arguments must be valid JSON, for example ["https://example.com"].' : error.message, true); }
 });
 $('delete').addEventListener('click', () => {
@@ -707,8 +840,8 @@ $('save').addEventListener('click', async () => {
   try {
     const saved = await api('/api/config', { method: 'PUT', body: draft });
     // Preserve edits made while the save was in flight.
-    if (config === draft) { config = toTabbed(saved); activeTab(); saveActiveTab(); dirty = false; $('save-state').textContent = 'All changes saved'; renderTabs(); renderGrid(); }
-    else { config.revision = saved.revision; dirty = true; }
+    if (config === draft) { config = toTabbed(saved); activeTab(); saveActiveTab(); dirty = false; contentStates = {}; contentEpoch++; $('save-state').textContent = 'All changes saved'; renderTabs(); renderGrid(); }
+    else { config.revision = saved.revision; dirty = true; contentEpoch++; }
     connected(true); notify('Deck saved. Your tablet will update automatically.');
   } catch (error) { notify(error.message, true); }
   finally { pending = false; connected(online); }
@@ -747,7 +880,7 @@ if (editor) {
   $('mode-label').textContent = 'YOUR DESKTOP WORKSPACE';
   $('page-description').textContent = 'Build your deck here. Keep your flow over there.';
   $('editor-actions').hidden = false; $('editor-toolbar').hidden = false; $('tab-actions').hidden = false; $('inspector').hidden = false;
-  $('content-layout').classList.add('editing'); actionFields();
+  $('content-layout').classList.add('editing'); actionFields(); contentFields();
 }
 try { await load(); } catch (error) { notify(error.message, true); }
 setInterval(async () => {
@@ -758,11 +891,13 @@ setInterval(async () => {
       const latest = toTabbed(await api(editor ? '/api/config' : '/api/deck'));
       connected(true);
       if (!editor && latest.revision !== config?.revision) {
-        config = latest; activeTab(); saveActiveTab(); toggleStates = {}; stateEpoch++;
+        config = latest; activeTab(); saveActiveTab(); toggleStates = {}; stateEpoch++; contentStates = {}; contentEpoch++;
         $('pair-panel').hidden = true; $('workspace').hidden = false; renderTabs(); renderGrid();
       }
     }
     await refreshToggleStates();
   } catch { connected(false); }
   finally { refreshing = false; }
+  // Do not let optional command output delay or decide the core poll.
+  void refreshSlotContent();
 }, 2000);

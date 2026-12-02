@@ -14,7 +14,7 @@ Usage: npm start -- [--lan] [--port <number>] [--data-dir <path>] [--links | --q
   --quiet            Do not print secret connection links (for user services).
   --help             Show this help without starting the service.
 
-Keyboard actions require Linux X11 and xdotool on PATH.
+Keyboard actions require wtype on Wayland or xdotool on X11, on PATH.
 Commands run as your user, without an implicit shell, and launch without waiting for exit.
 Launched confirms startup, not successful completion; command output is discarded.
 Keyboard and toggle actions retain a 10-second timeout and 64-KiB output limit.

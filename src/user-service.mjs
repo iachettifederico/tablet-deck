@@ -4,7 +4,8 @@ import { join, isAbsolute } from 'node:path';
 
 export function sessionEnvironment(env = process.env, run = spawnSync) {
   const next = { ...env };
-  if (!next.DISPLAY) {
+  // Wayland sessions inject keys with wtype, so they need no X11 display discovery.
+  if (!next.DISPLAY && !next.WAYLAND_DISPLAY) {
     const unavailable = () => { throw new Error('No active X11 graphical session found. Log in to X11 before starting Tablet Deck.'); };
     const user = run('loginctl', ['show-user', String(process.getuid()), '-p', 'Display', '--value'], { encoding: 'utf8', timeout: 3000 });
     const session = user.stdout?.trim();
@@ -24,7 +25,7 @@ function quote(value) {
 }
 export function renderUserService({ root, node, searchPath }) {
   if (!isAbsolute(root) || !isAbsolute(node)) throw new Error('Service paths must be absolute.');
-  const toolPath = join(root, '.tablet-deck/xdotool/bin');
+  const toolPath = [join(root, '.tablet-deck/wtype/bin'), join(root, '.tablet-deck/xdotool/bin')].join(':');
   return `# Managed by Tablet Deck; contains no pairing credentials.
 [Unit]
 Description=Tablet Deck control surface

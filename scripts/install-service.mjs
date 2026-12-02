@@ -13,7 +13,8 @@ Without --install, print the proposed unit only; no files or services are change
 --install writes the unit, reloads the user manager, enables and starts it.
 An existing different unit is never overwritten. Stop any manual server first.
 
-On Nix, prepare the persistent keyboard tool before installation:
+On Nix, prepare the persistent keyboard tools before installation:
+  nix build nixpkgs#wtype --out-link .tablet-deck/wtype
   nix build nixpkgs#xdotool --out-link .tablet-deck/xdotool
 The installed service uses the current Node executable location and PATH.
 Unit: $XDG_CONFIG_HOME/systemd/user/tablet-deck.service (default ~/.config).
