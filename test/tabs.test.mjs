@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createDeckServer } from '../src/server.mjs';
 import { tabsOf, allButtons, getTab, toTabbed, addTab, renameTab, removeTab } from '../public/tabs.mjs';
@@ -17,7 +17,10 @@ async function fixture(t) {
   const dir = await mkdtemp(join(process.cwd(), '.test-tabs-'));
   const app = await createDeckServer({ dataDir: dir, adminToken, deviceToken });
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => app.close(resolve)));
+  t.after(async () => {
+    await new Promise(resolve => app.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
   const url = `http://127.0.0.1:${app.address().port}`;
   const request = async (path, { token = adminToken, method = 'GET', body } = {}) => {
     const response = await fetch(url + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
